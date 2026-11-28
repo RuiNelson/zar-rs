@@ -924,7 +924,7 @@ fn pipeline_groups_empty_tiny_small_and_big_files_properly() {
     crate::operations::update_custom_metadata(
         archive_path.to_str().unwrap(),
         &[(
-            "packing-test".to_owned(),
+            "packing.test".to_owned(),
             crate::MetadataType::String("preserve".to_owned()),
         )],
         &[],

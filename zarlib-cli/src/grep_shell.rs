@@ -353,3 +353,93 @@ pub(super) fn run(
     }
     Ok(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_reports_matched_paths_and_rejects_invalid_patterns() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("notes.txt");
+        std::fs::write(&input, "first line\nneedle here\nlast line\n").unwrap();
+        let archive = directory.path().join("search.zar");
+        zarlib::operations::create_archive(archive.to_str().unwrap(), &[input]).unwrap();
+        let passwords = PasswordSet::default();
+        let prepared =
+            PreparedGrep::new(archive.to_str().unwrap(), None, &passwords, None).unwrap();
+
+        let matches = search(&prepared, "*.txt", "needle", 1, 1, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            matches,
+            BTreeSet::from([ArchivePath::new("notes.txt").unwrap()])
+        );
+        assert!(search(&prepared, "*.txt", "(", 0, 0, None).is_err());
+        assert!(
+            search(&prepared, "*.txt", "needle", 0, 0, Some(&BTreeSet::new()))
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn parses_grep_shell_commands_and_rejects_invalid_syntax() {
+        assert!(parse_command(" \t").unwrap().is_none());
+        assert!(matches!(
+            parse_command("/help").unwrap(),
+            Some(Command::Help)
+        ));
+        assert!(matches!(
+            parse_command("/quit").unwrap(),
+            Some(Command::Quit)
+        ));
+        assert!(matches!(
+            parse_command("/before 12").unwrap(),
+            Some(Command::Before(12))
+        ));
+        assert!(matches!(
+            parse_command("/after 0").unwrap(),
+            Some(Command::After(0))
+        ));
+        assert!(parse_command("/before -1").is_err());
+        for (command, zero, one) in [
+            ("/chain", 0, 1),
+            ("/regex", 0, 1),
+            ("/case", 0, 1),
+            ("/word", 0, 1),
+        ] {
+            assert!(parse_command(&format!("{command} {zero}")).is_ok());
+            assert!(parse_command(&format!("{command} {one}")).is_ok());
+            assert!(parse_command(&format!("{command} yes")).is_err());
+        }
+        assert!(matches!(
+            parse_command("/find *.txt").unwrap(),
+            Some(Command::Find("*.txt"))
+        ));
+        assert!(matches!(
+            parse_command("/find 'docs/*.txt'").unwrap(),
+            Some(Command::Find("docs/*.txt"))
+        ));
+        assert!(matches!(
+            parse_command("/grep \"docs/*.txt\" needle").unwrap(),
+            Some(Command::Grep("docs/*.txt", "needle"))
+        ));
+        for command in [
+            "/find",
+            "/find ''",
+            "/find '*.txt'joined",
+            "/find *.txt extra",
+            "/grep *.txt",
+            "/grep *.txt ",
+            "/grep \"unterminated needle",
+            "/help extra",
+            "/quit extra",
+            "/unknown",
+        ] {
+            assert!(parse_command(command).is_err(), "{command}");
+        }
+    }
+}

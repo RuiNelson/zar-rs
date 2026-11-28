@@ -259,4 +259,41 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn reports_configuration_discovery_read_and_value_errors() {
+        let error = parse(
+            ["zarc", "create", "a.zar", "input"].map(OsString::from),
+            || Err(std::io::Error::other("search failed")),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::Io);
+
+        let directory = tempfile::tempdir().unwrap();
+        let config_directory = directory.path().join("not-a-file.json");
+        std::fs::create_dir(&config_directory).unwrap();
+        assert!(
+            parse_at(
+                &["zarc", "create", "a.zar", "input"],
+                std::slice::from_ref(&config_directory)
+            )
+            .is_err()
+        );
+
+        let config = directory.path().join("zarc.json");
+        for text in [
+            r#"{"create":{"include-file":["*.rs",false]}}"#,
+            r#"{"info":{"verbose":-1}}"#,
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert!(
+                parse_at(
+                    &["zarc", "create", "a.zar", "input"],
+                    std::slice::from_ref(&config)
+                )
+                .is_err(),
+                "{text}"
+            );
+        }
+    }
 }

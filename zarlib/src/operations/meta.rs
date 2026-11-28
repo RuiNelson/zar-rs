@@ -201,4 +201,75 @@ mod tests {
         assert!(set("valid".into(), "x".repeat(1025)).is_err());
         assert_eq!(std::fs::read(archive).unwrap(), before);
     }
+
+    #[test]
+    fn metadata_updates_validate_reserved_duplicate_and_removal_cases() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("input");
+        let archive = directory.path().join("archive.zar");
+        std::fs::write(&input, b"data").unwrap();
+        let archive = archive.to_str().unwrap();
+        super::super::create_archive(archive, &[input]).unwrap();
+        for key in ["", "zar.internal", "invalid-key", "nonasciié"] {
+            assert!(
+                update_custom_metadata(archive, &[(key.to_owned(), MetadataType::I64(1))], &[])
+                    .is_err(),
+                "{key:?}"
+            );
+        }
+        assert!(
+            update_custom_metadata(
+                archive,
+                &[
+                    ("duplicate".into(), MetadataType::I64(1)),
+                    ("duplicate".into(), MetadataType::I64(2)),
+                ],
+                &[]
+            )
+            .is_err()
+        );
+        assert!(
+            update_custom_metadata(
+                archive,
+                &[("overlap".into(), MetadataType::I64(1))],
+                &["overlap".to_owned()]
+            )
+            .is_err()
+        );
+        assert!(update_custom_metadata(archive, &[], &["missing".to_owned()]).is_err());
+        assert!(update_custom_metadata(archive, &[], &[]).is_err());
+        assert_eq!(parse_metadata_value("42"), MetadataType::I64(42));
+        assert_eq!(parse_metadata_value("1.25"), MetadataType::F64(1.25));
+        assert_eq!(
+            parse_metadata_value("NaN"),
+            MetadataType::String("NaN".into())
+        );
+        assert_eq!(format_metadata_value(&MetadataType::I64(-2)), "-2");
+        assert_eq!(format_metadata_value(&MetadataType::F64(1.5)), "1.5");
+    }
+
+    #[test]
+    fn custom_metadata_merge_applies_removals_and_keeps_reserved_keys_hidden() {
+        let mut target = HashMap::from([
+            ("custom".to_owned(), MetadataType::String("old".into())),
+            (
+                "zar.commit.name".to_owned(),
+                MetadataType::String("hidden".into()),
+            ),
+        ]);
+        let source = HashMap::from([
+            ("zar.removed.custom".to_owned(), MetadataType::I64(1)),
+            (
+                "zar.commit.name".to_owned(),
+                MetadataType::String("new".into()),
+            ),
+            ("other".to_owned(), MetadataType::String("visible".into())),
+        ]);
+        merge_custom_metadata(&mut target, &source);
+        assert!(!target.contains_key("custom"));
+        assert_eq!(
+            visible_metadata(target),
+            BTreeMap::from([("other".to_owned(), MetadataType::String("visible".into()))])
+        );
+    }
 }

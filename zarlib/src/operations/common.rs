@@ -1082,3 +1082,112 @@ pub fn encryption_algorithm(descriptor: &EncryptionDescriptor) -> Option<Content
         | EncryptionDescriptor::PasswordAndRecipients { algorithm, .. } => Some(*algorithm),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_archives_have_no_reusable_tail_or_last_commit() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("empty.zar");
+        let mut file = File::create(&path).unwrap();
+        ContainerHeader::new(0).write_to(&mut file).unwrap();
+        drop(file);
+
+        assert!(
+            find_reusable_empty_tail(&path, &PasswordSet::default())
+                .unwrap()
+                .is_none()
+        );
+        assert!(ensure_archive_unencrypted(&path).is_ok());
+        let mut file = File::open(path).unwrap();
+        assert!(find_last_commit(&mut file, CommitValidationLimits::default()).is_err());
+    }
+
+    #[test]
+    fn progress_reporter_forwards_callbacks_and_checks_cancellation() {
+        struct Callbacks {
+            cancelled: bool,
+            messages: std::sync::Mutex<Vec<String>>,
+            advances: std::sync::Mutex<Vec<u64>>,
+            totals: std::sync::Mutex<Vec<u64>>,
+            summaries: std::sync::Mutex<Vec<InputSummary>>,
+        }
+
+        impl Progress for Callbacks {
+            fn message(&self, message: &str) {
+                self.messages.lock().unwrap().push(message.to_owned());
+            }
+
+            fn advance(&self, amount: u64) {
+                self.advances.lock().unwrap().push(amount);
+            }
+
+            fn is_cancelled(&self) -> bool {
+                self.cancelled
+            }
+
+            fn set_total(&self, total: u64) {
+                self.totals.lock().unwrap().push(total);
+            }
+
+            fn add_summary(&self, summary: &InputSummary) {
+                self.summaries.lock().unwrap().push(summary.clone());
+            }
+
+            fn confirm(&self, _: &str) -> Result<bool, Box<dyn std::error::Error>> {
+                Ok(true)
+            }
+        }
+
+        let callback = Callbacks {
+            cancelled: false,
+            messages: std::sync::Mutex::new(Vec::new()),
+            advances: std::sync::Mutex::new(Vec::new()),
+            totals: std::sync::Mutex::new(Vec::new()),
+            summaries: std::sync::Mutex::new(Vec::new()),
+        };
+        let reporter = ProgressReporter::new(Some(&callback));
+        reporter.inc(5);
+        reporter.set_total(10);
+        reporter.start_phase("starting", 20);
+        reporter.reset_phase("reset", 30);
+        reporter.input_summary(&InputSummary {
+            files: 1,
+            ..InputSummary::default()
+        });
+        reporter.extraction_summary(&InputSummary {
+            directories: 1,
+            ..InputSummary::default()
+        });
+        reporter.set_message("message");
+        assert!(!reporter.is_cancelled());
+        reporter.check_cancelled().unwrap();
+        assert_eq!(
+            *callback.messages.lock().unwrap(),
+            ["starting", "reset", "message"]
+        );
+        assert_eq!(*callback.advances.lock().unwrap(), [5]);
+        assert_eq!(*callback.totals.lock().unwrap(), [10, 20, 30]);
+        assert_eq!(callback.summaries.lock().unwrap().len(), 2);
+        assert_eq!(
+            callback.confirm_overwrite("overwrite").unwrap(),
+            OverwriteDecision::Yes
+        );
+
+        let cancelled_callback = Callbacks {
+            cancelled: true,
+            messages: std::sync::Mutex::new(Vec::new()),
+            advances: std::sync::Mutex::new(Vec::new()),
+            totals: std::sync::Mutex::new(Vec::new()),
+            summaries: std::sync::Mutex::new(Vec::new()),
+        };
+        let cancelled = ProgressReporter::new(Some(&cancelled_callback));
+        assert_eq!(
+            cancelled.check_cancelled().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(ProgressReporter::new(None).check_cancelled().is_ok());
+    }
+}

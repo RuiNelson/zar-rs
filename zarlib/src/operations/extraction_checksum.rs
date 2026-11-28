@@ -235,6 +235,24 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn mount_lookup_rejects_malformed_fields_escapes_and_filesystem_names() {
+        for mounts in [
+            b"1 0 0:1 / / rw ext4 /dev/a rw\n".as_slice(),
+            b"1 0 0:1 / / rw -\n".as_slice(),
+            b"1 0 0:1 / / rw - \xff /dev/a rw\n".as_slice(),
+            b"1 0 0:1 / /bad\\ rw - ext4 /dev/a rw\n".as_slice(),
+            b"1 0 0:1 / /bad\\488 rw - ext4 /dev/a rw\n".as_slice(),
+        ] {
+            assert!(filesystem_for_path(b"/bad/file", mounts).is_err());
+        }
+        assert!(
+            filesystem_for_path(b"/unmounted/file", b"1 0 0:1 / /mnt rw - ext4 /dev/a rw\n")
+                .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn auto_resolves_symlinks_to_the_archive_filesystem() {
         let directory = tempfile::tempdir().unwrap();
         let archive = directory.path().join("archive.zar");

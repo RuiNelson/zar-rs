@@ -1294,4 +1294,206 @@ mod tests {
             .is_err()
         );
     }
+
+    #[test]
+    fn header_helpers_cover_group_metadata_sizes_and_change_kinds() {
+        use crate::{ArchivePath, DeviceKind};
+
+        let path = |name| ArchivePath::new(name).unwrap();
+        let tiny = FileEntry::new(4, vec![1]).unwrap();
+        let header = LogicalHeader::with_block_size(
+            vec![
+                TocChange::PutFile {
+                    path: path("tiny"),
+                    entry: tiny.clone(),
+                },
+                TocChange::PutFile {
+                    path: path("empty"),
+                    entry: FileEntry::new(0, vec![]).unwrap(),
+                },
+                TocChange::PutDirectory { path: path("dir") },
+                TocChange::PutSymlink {
+                    path: path("link"),
+                    target: "tiny".into(),
+                },
+                TocChange::PutNamedPipe { path: path("pipe") },
+                TocChange::PutDevice {
+                    path: path("device"),
+                    kind: DeviceKind::Character,
+                    major: 1,
+                    minor: 2,
+                },
+                TocChange::RemoveFile {
+                    path: path("removed"),
+                },
+                TocChange::RemoveDirectory {
+                    path: path("removed-dir"),
+                },
+            ],
+            32,
+        );
+        assert_eq!(uncompressed_commit_size(&header).unwrap(), 4);
+        assert_eq!(file_group_name(&header, &tiny), "tiny files");
+        assert!(!has_stored_group_sizes(&header));
+        assert_eq!(stored_group_size(&header, "tiny files"), None);
+        let sizes = group_size_metadata(&header, &HashMap::from([(1, 10)])).unwrap();
+        assert_eq!(
+            sizes.get("zar.group.compressed_size.tiny files"),
+            Some(&MetadataType::I64(10))
+        );
+
+        let stored = header.clone().with_metadata(HashMap::from([
+            (
+                "zar.group.compressed_size.tiny files".into(),
+                MetadataType::I64(22),
+            ),
+            (
+                "zar.group.compressed_size.empty files".into(),
+                MetadataType::String("invalid".into()),
+            ),
+        ]));
+        assert!(has_stored_group_sizes(&stored));
+        assert_eq!(stored_group_size(&stored, "tiny files"), Some(22));
+        assert_eq!(stored_group_size(&stored, "empty files"), None);
+        let stats = summarize_commit_header_only(&stored, None).unwrap();
+        assert_eq!(stats.groups["tiny files"].compressed_size, 22);
+        assert_eq!(stats.groups["empty files"].compressed_size, 0);
+        assert_eq!(
+            stats.header_changes,
+            HeaderChangeStats {
+                files_added_or_updated: 2,
+                directories_added_or_updated: 1,
+                symlinks_added_or_updated: 1,
+                named_pipes_added_or_updated: 1,
+                devices_added_or_updated: 1,
+                files_removed: 1,
+                directories_removed: 1,
+            }
+        );
+
+        let unknown = LogicalHeader::new(vec![
+            TocChange::PutFile {
+                path: path("empty"),
+                entry: FileEntry::new(0, vec![]).unwrap(),
+            },
+            TocChange::PutFile {
+                path: path("tiny"),
+                entry: tiny,
+            },
+            TocChange::PutFile {
+                path: path("large"),
+                entry: FileEntry::new(9, vec![2]).unwrap(),
+            },
+        ]);
+        for (index, expected) in [
+            (0, "empty files"),
+            (1, "tiny files"),
+            (2, "files (block size unknown)"),
+        ] {
+            let TocChange::PutFile { entry, .. } = &unknown.changes[index] else {
+                unreachable!()
+            };
+            assert_eq!(file_group_name(&unknown, entry), expected);
+        }
+    }
+
+    #[test]
+    fn uncompressed_size_detects_overflow() {
+        use crate::ArchivePath;
+
+        let header = LogicalHeader::new(vec![
+            TocChange::PutFile {
+                path: ArchivePath::new("max").unwrap(),
+                entry: FileEntry {
+                    size: u64::MAX,
+                    block_indices: vec![0],
+                    offset_in_block: None,
+                    checksum: None,
+                    source_commit: None,
+                },
+            },
+            TocChange::PutFile {
+                path: ArchivePath::new("one").unwrap(),
+                entry: FileEntry {
+                    size: 1,
+                    block_indices: vec![1],
+                    offset_in_block: None,
+                    checksum: None,
+                    source_commit: None,
+                },
+            },
+        ]);
+        assert!(uncompressed_commit_size(&header).is_err());
+    }
+
+    #[test]
+    fn block_index_summaries_cover_flat_hash_and_encrypted_paths() {
+        use crate::{ArchivePath, HeaderBlockIndexEntry};
+
+        let header = LogicalHeader::with_block_size(
+            vec![
+                TocChange::PutFile {
+                    path: ArchivePath::new("one").unwrap(),
+                    entry: FileEntry::new(3, vec![0]).unwrap(),
+                },
+                TocChange::PutFile {
+                    path: ArchivePath::new("many").unwrap(),
+                    entry: FileEntry::new(6, vec![1, 2]).unwrap(),
+                },
+            ],
+            4,
+        );
+        let flat_entries = [
+            HeaderBlockIndexEntry {
+                index: 0,
+                offset: 0,
+                encoded_size: 30,
+            },
+            HeaderBlockIndexEntry {
+                index: 1,
+                offset: 30,
+                encoded_size: 40,
+            },
+            HeaderBlockIndexEntry {
+                index: 2,
+                offset: 70,
+                encoded_size: 20,
+            },
+            HeaderBlockIndexEntry {
+                index: 3,
+                offset: 90,
+                encoded_size: 20,
+            },
+        ];
+        let flat = build_blocks_from_header(&header, &flat_entries, false).unwrap();
+        assert_eq!(flat[0].compressed_size, 10);
+        assert_eq!(flat[0].file_count, 1);
+        assert!((flat[0].ratio_percent.unwrap() - 10.0 / 3.0 * 100.0).abs() < 0.000_001);
+        assert_eq!(flat[1].file_count, 1);
+        assert_eq!(flat[1].ratio_percent, Some(20.0 / 4.0 * 100.0));
+        assert_eq!(flat[2].ratio_percent, Some(0.0));
+
+        let encrypted = build_blocks_from_header(&header, &flat_entries[..1], true).unwrap();
+        assert_eq!(encrypted[0].compressed_size, 0);
+        assert_eq!(encrypted[0].ratio_percent, None);
+
+        let sparse_index = 4_000_001;
+        let sparse_header = LogicalHeader::new(vec![TocChange::PutFile {
+            path: ArchivePath::new("sparse").unwrap(),
+            entry: FileEntry::new(5, vec![sparse_index]).unwrap(),
+        }]);
+        let sparse = build_blocks_from_header(
+            &sparse_header,
+            &[HeaderBlockIndexEntry {
+                index: sparse_index,
+                offset: 0,
+                encoded_size: 30,
+            }],
+            false,
+        )
+        .unwrap();
+        assert_eq!(sparse[0].file_count, 1);
+        assert_eq!(sparse[0].file_groups, vec!["tiny files"]);
+        assert_eq!(sparse[0].ratio_percent, Some(200.0));
+    }
 }

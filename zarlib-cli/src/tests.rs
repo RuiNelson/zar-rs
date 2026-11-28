@@ -484,6 +484,35 @@ fn verbose_info_only_renders_deduplication_when_files_were_deduplicated() {
         ..CommitFileStats::default()
     });
     assert!(with_deduplication.contains("deduplicated files: 1, saved uncompressed space: 128 B"));
+
+    let details = render_commit_stats(&CommitFileStats {
+        groups: std::collections::BTreeMap::from([(
+            "empty files",
+            FileGroupStats {
+                files: 1,
+                compressed_size: 0,
+                uncompressed_size: 0,
+                has_encrypted_blocks: true,
+            },
+        )]),
+        symlinks: 1,
+        named_pipes: 2,
+        devices: 3,
+        entry_metadata: EntryMetadataStats {
+            owner: 1,
+            group: 2,
+            permissions: 3,
+            modification_times: 4,
+            creation_times: 5,
+            access_times: 6,
+        },
+        ..CommitFileStats::default()
+    });
+    assert!(details.contains("ratio n/a (some encrypted sizes unavailable)"));
+    assert!(details.contains("special entries: 1 symlinks, 2 pipes, 3 devices"));
+    assert!(details.contains(
+        "saved metadata: owner (1), group (2), permissions (3), modification time (4), creation time (5), access time (6)"
+    ));
 }
 
 type TestCommit = (Vec<TocChange>, Vec<(u32, Vec<u8>)>);
@@ -2059,6 +2088,153 @@ fn exit_codes_distinguish_usage_io_container_and_strict_warnings() {
     assert_eq!(classify_exit_code(framing_error.as_ref()), 4);
     assert_eq!(classify_exit_code(archive_error.as_ref()), 4);
     assert_eq!(classify_exit_code(strict_warning.as_ref()), 6);
+}
+
+#[test]
+fn exit_codes_classify_cli_errors_and_command_failures() {
+    let clap_error = clap::Error::raw(clap::error::ErrorKind::InvalidValue, "invalid value");
+    assert_eq!(classify_exit_code(&clap_error), 2);
+    for message in [
+        "unsupported encryption scope",
+        "invalid archive path",
+        "duplicate option",
+        "password requires a terminal",
+    ] {
+        let error: Box<dyn std::error::Error> = message.into();
+        assert_eq!(classify_exit_code(error.as_ref()), 2, "{message}");
+    }
+    let error: Box<dyn std::error::Error> = "archive operation failed".into();
+    assert_eq!(classify_exit_code(error.as_ref()), 4);
+}
+
+#[test]
+fn encryption_options_and_empty_summaries_have_stable_behavior() {
+    assert_eq!(
+        parse_content_aead("aes-256-gcm").unwrap(),
+        ContentAead::Aes256Gcm
+    );
+    assert_eq!(
+        parse_content_aead("chacha20-poly1305").unwrap(),
+        ContentAead::ChaCha20Poly1305
+    );
+    assert!(parse_content_aead("invalid").is_err());
+    assert_eq!(
+        parse_encryption_scope("data").unwrap(),
+        EncryptionScope::Data
+    );
+    assert_eq!(
+        parse_encryption_scope("header").unwrap(),
+        EncryptionScope::Header
+    );
+    assert_eq!(
+        parse_encryption_scope("header-and-data").unwrap(),
+        EncryptionScope::HeaderAndData
+    );
+    assert!(parse_encryption_scope("invalid").is_err());
+    assert!(format_summary_lines("Create", &InputSummary::default()).is_empty());
+}
+
+#[test]
+fn cli_policy_size_and_compression_parsers_cover_valid_and_invalid_values() {
+    assert!(matches!(
+        parse_cli_collision_policy("error").unwrap(),
+        CollisionPolicy::Error
+    ));
+    assert!(matches!(
+        parse_cli_collision_policy("latest").unwrap(),
+        CollisionPolicy::Latest
+    ));
+    assert!(matches!(
+        parse_cli_collision_policy("first").unwrap(),
+        CollisionPolicy::First
+    ));
+    assert!(matches!(
+        parse_cli_collision_policy("rename").unwrap(),
+        CollisionPolicy::Rename
+    ));
+    assert!(matches!(
+        parse_cli_collision_policy("ask").unwrap(),
+        CollisionPolicy::Ask
+    ));
+    assert!(parse_cli_collision_policy("unknown").is_err());
+    for (value, expected) in [
+        ("overwrite", ExistingPolicy::Overwrite),
+        ("skip", ExistingPolicy::Skip),
+        ("error", ExistingPolicy::Error),
+        ("ask", ExistingPolicy::Ask),
+    ] {
+        assert!(matches!(parse_cli_existing_policy(value), Ok(actual) if actual == expected));
+    }
+    assert!(parse_cli_existing_policy("unknown").is_err());
+
+    assert_eq!(parse_cli_block_size("auto").unwrap(), 0);
+    assert_eq!(parse_cli_block_size("64k").unwrap(), MIN_CREATE_BLOCK_SIZE);
+    assert_eq!(parse_cli_block_size("64K").unwrap(), MIN_CREATE_BLOCK_SIZE);
+    assert_eq!(parse_cli_block_size("2m").unwrap(), 2 * 1024 * 1024);
+    assert_eq!(parse_cli_block_size("2M").unwrap(), 2 * 1024 * 1024);
+    assert_eq!(
+        parse_cli_block_size("65536").unwrap(),
+        MIN_CREATE_BLOCK_SIZE
+    );
+    assert!(parse_cli_block_size("x").is_err());
+    assert!(parse_cli_block_size("18446744073709551615M").is_err());
+    assert!(parse_cli_block_size("1").is_err());
+    assert!(parse_cli_block_size("32M").is_ok());
+    assert!(parse_cli_compression_level("-7").is_ok());
+    assert!(parse_cli_compression_level("22").is_ok());
+    assert!(parse_cli_compression_level("invalid").is_err());
+    assert!(parse_cli_compression_level("23").is_err());
+    let defaults = cli_encoding_options(None, None).unwrap();
+    assert_eq!(defaults, EncodingOptions::default());
+    assert!(cli_encoding_options(Some("invalid"), None).is_err());
+    assert!(cli_encoding_options(None, Some("invalid")).is_err());
+
+    assert_eq!(display_size(0), "0 B");
+    assert_eq!(display_size(1024), "1.00 KiB");
+    assert_eq!(display_size(1024_u64.pow(4)), "1.00 TiB");
+    assert_eq!(display_size_delta(0), "0 B");
+    assert_eq!(display_size_delta(1024), "+1.00 KiB");
+    assert_eq!(display_size_delta(-2), "-2 B");
+    assert!(display_size_delta(i128::MIN).starts_with('-'));
+    assert!(prompt_password_set(false, &["invalid".to_owned()]).is_err());
+    assert!(prompt_password_set(false, &["00000001".to_owned(), "00000001".to_owned()]).is_err());
+}
+
+#[test]
+fn noninteractive_archive_commands_execute_successfully() {
+    let directory = TestDirectory::new();
+    let input = directory.path().join("input.txt");
+    let archive = directory.path().join("commands.zar");
+    std::fs::write(&input, "command execution test").unwrap();
+    create_archive(archive.to_str().unwrap(), std::slice::from_ref(&input)).unwrap();
+    let archive = archive.to_str().unwrap();
+
+    for arguments in [
+        vec!["zarc", "list", archive, "--verbose"],
+        vec!["zarc", "info", archive, "--verbose"],
+        vec!["zarc", "check", archive],
+        vec!["zarc", "references", archive],
+    ] {
+        let cli = Cli::try_parse_from(arguments).unwrap();
+        assert_eq!(execute(cli).unwrap(), 0);
+    }
+    let output = directory
+        .path()
+        .join("dry-run")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let cli = Cli::try_parse_from([
+        "zarc",
+        "extract",
+        archive,
+        "--output",
+        &output,
+        "--dry-run",
+        "--no-progress",
+    ])
+    .unwrap();
+    assert_eq!(execute(cli).unwrap(), 0);
 }
 
 impl TestDirectory {
@@ -3804,7 +3980,7 @@ fn dry_run_plan_lists_toc_and_planned_actions() {
         },
     )];
 
-    let plan = ExtractionPlan {
+    let mut plan = ExtractionPlan {
         toc,
         directories: directories.clone(),
         files: files
@@ -3812,6 +3988,46 @@ fn dry_run_plan_lists_toc_and_planned_actions() {
             .map(|(path, source)| (path.clone(), source.entry.clone(), source.kind.clone()))
             .collect(),
     };
+    let special_changes = [
+        zarlib::TocChange::PutSymlink {
+            path: archive_path("link"),
+            target: "nested/file.txt".into(),
+        },
+        zarlib::TocChange::PutNamedPipe {
+            path: archive_path("pipe"),
+        },
+        zarlib::TocChange::PutDevice {
+            path: archive_path("device"),
+            kind: zarlib::DeviceKind::Character,
+            major: 1,
+            minor: 2,
+        },
+    ];
+    plan.toc
+        .apply_archive_commit([2; 4], &special_changes)
+        .unwrap();
+    let empty_entry = FileEntry::new(0, vec![]).unwrap();
+    plan.files.extend([
+        (
+            destination.join("link"),
+            empty_entry.clone(),
+            ExtractedKind::Symlink("nested/file.txt".into()),
+        ),
+        (
+            destination.join("pipe"),
+            empty_entry.clone(),
+            ExtractedKind::NamedPipe,
+        ),
+        (
+            destination.join("device"),
+            empty_entry,
+            ExtractedKind::Device {
+                kind: zarlib::DeviceKind::Character,
+                major: 1,
+                minor: 2,
+            },
+        ),
+    ]);
     let plan_lines = format_extraction_plan(&plan);
 
     assert!(plan_lines.iter().any(|line| line == "final TOC:"));
@@ -3830,6 +4046,32 @@ fn dry_run_plan_lists_toc_and_planned_actions() {
             destination.join("nested/file.txt").display()
         )
     }));
+    assert!(
+        plan_lines
+            .iter()
+            .any(|line| line == "  link -> nested/file.txt")
+    );
+    assert!(plan_lines.iter().any(|line| line == "  pipe [named pipe]"));
+    assert!(
+        plan_lines
+            .iter()
+            .any(|line| line == "  device [Character device 1:2]")
+    );
+    assert!(plan_lines.iter().any(|line| line
+        == &format!(
+            "create symlink {} -> nested/file.txt",
+            destination.join("link").display()
+        )));
+    assert!(
+        plan_lines.iter().any(
+            |line| line == &format!("create named pipe {}", destination.join("pipe").display())
+        )
+    );
+    assert!(plan_lines.iter().any(|line| line
+        == &format!(
+            "create Character device {} (1:2)",
+            destination.join("device").display()
+        )));
 }
 
 #[test]

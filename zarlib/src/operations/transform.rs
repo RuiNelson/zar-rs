@@ -991,7 +991,7 @@ pub(super) fn replace_archive(source: &Path, destination: &Path) -> io::Result<(
 mod tests {
     use super::{
         CommitRangeOptions, change_encryption_for_commits, decrypt_archive_commits,
-        encrypt_archive_commits,
+        encrypt_archive_commits, update_commit_details,
     };
     use crate::operations::{
         PasswordSet, add_archive, create_archive, info_archive, list_archive_with_passwords,
@@ -1339,5 +1339,75 @@ mod tests {
         )
         .unwrap_err();
         assert!(same_path.to_string().contains("must not be the same"));
+    }
+
+    #[test]
+    fn transform_entrypoints_reject_invalid_ids_and_empty_passwords() {
+        let directory = tempfile::tempdir().unwrap();
+        let archive = directory.path().join("archive.zar");
+        let passwords = PasswordSet::default();
+        let range = |from_id, to_id| CommitRangeOptions {
+            from_id,
+            to_id,
+            output: None,
+            passwords: &passwords,
+            strict: false,
+        };
+
+        assert!(
+            encrypt_archive_commits(
+                archive.to_str().unwrap(),
+                range("00000001", "00000001"),
+                b"",
+                ContentAead::Aes256Gcm,
+                EncryptionScope::Data,
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("password must not be empty")
+        );
+        assert!(
+            change_encryption_for_commits(
+                archive.to_str().unwrap(),
+                range("00000001", "00000001"),
+                b"",
+                ContentAead::Aes256Gcm,
+                EncryptionScope::Data,
+            )
+            .is_err()
+        );
+        assert!(
+            decrypt_archive_commits(archive.to_str().unwrap(), range("invalid", "00000001"))
+                .unwrap_err()
+                .to_string()
+                .contains("exactly 8 hexadecimal digits")
+        );
+
+        assert!(
+            update_commit_details(
+                archive.to_str().unwrap(),
+                "00000001",
+                crate::operations::CommitDetailsUpdate {
+                    name: crate::operations::CommitField::Unchanged,
+                    description: crate::operations::CommitField::Unchanged,
+                },
+                &passwords,
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("nothing to change")
+        );
+        assert!(
+            update_commit_details(
+                archive.to_str().unwrap(),
+                "00000001",
+                crate::operations::CommitDetailsUpdate {
+                    name: crate::operations::CommitField::Set("invalid name"),
+                    description: crate::operations::CommitField::Unchanged,
+                },
+                &passwords,
+            )
+            .is_err()
+        );
     }
 }

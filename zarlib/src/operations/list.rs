@@ -460,3 +460,118 @@ fn load_toc_with_initial_state(
     }
     Ok(toc)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EntryMetadata, FileEntry};
+
+    fn path(value: &str) -> ArchivePath {
+        ArchivePath::new(value).unwrap()
+    }
+
+    #[test]
+    fn entry_details_estimate_sizes_apply_metadata_and_remove_paths() {
+        let file_path = path("dir/file");
+        let empty_path = path("empty");
+        let linked_path = path("link");
+        let removed_path = path("dir/removed");
+        let changes = vec![
+            TocChange::PutFile {
+                path: file_path.clone(),
+                entry: FileEntry::new(100, vec![0, 1]).unwrap(),
+            },
+            TocChange::PutFile {
+                path: empty_path.clone(),
+                entry: FileEntry::new(0, vec![]).unwrap(),
+            },
+            TocChange::PutFile {
+                path: path("referenced"),
+                entry: FileEntry {
+                    size: 12,
+                    block_indices: vec![99],
+                    offset_in_block: None,
+                    checksum: None,
+                    source_commit: Some([1, 2, 3, 4]),
+                },
+            },
+            TocChange::PutDirectory { path: path("dir") },
+            TocChange::PutSymlink {
+                path: linked_path.clone(),
+                target: "dir/file".into(),
+            },
+            TocChange::PutNamedPipe { path: path("pipe") },
+            TocChange::PutDevice {
+                path: path("device"),
+                kind: crate::DeviceKind::Character,
+                major: 1,
+                minor: 2,
+            },
+            TocChange::RemoveFile {
+                path: removed_path.clone(),
+            },
+        ];
+        let metadata = vec![EntryMetadata {
+            path: file_path.clone(),
+            platform: "unix".into(),
+            owner: Some(10),
+            group: Some(20),
+            permissions: Some(0o644),
+            modified_unix_millis: Some(30),
+            created_unix_millis: Some(40),
+            accessed_unix_millis: Some(50),
+        }];
+        let block_sizes = HashMap::from([(0, (25, Some(50))), (1, (40, Some(50)))]);
+        let mut details = BTreeMap::new();
+        details.insert(removed_path, ArchiveEntryDetails::default());
+
+        apply_entry_details(&mut details, &changes, &metadata, &block_sizes).unwrap();
+
+        let file = &details[&file_path];
+        assert_eq!(file.compressed_size, Some(65));
+        assert_eq!(file.compression_ratio, Some(0.65));
+        assert_eq!(file.owner, Some(10));
+        assert_eq!(file.group, Some(20));
+        assert_eq!(file.permissions, Some(0o644));
+        assert_eq!(file.metadata_platform.as_deref(), Some("unix"));
+        assert_eq!(file.modified_unix_millis, Some(30));
+        assert_eq!(file.created_unix_millis, Some(40));
+        assert_eq!(file.accessed_unix_millis, Some(50));
+        assert_eq!(details[&empty_path].compressed_size, Some(0));
+        assert_eq!(details[&linked_path].compression_ratio, None);
+        assert!(!details.contains_key(&path("dir/removed")));
+        assert!(details.contains_key(&path("referenced")));
+    }
+
+    #[test]
+    fn entry_details_reject_missing_empty_and_overflowing_block_sizes() {
+        let p = path("file");
+        let mut details = BTreeMap::new();
+        let metadata = [];
+        for (entry, block_sizes, expected) in [
+            (
+                FileEntry::new(1, vec![1]).unwrap(),
+                HashMap::new(),
+                "missing block frame size",
+            ),
+            (
+                FileEntry::new(1, vec![1]).unwrap(),
+                HashMap::from([(1, (1, Some(0)))]),
+                "file references an empty block",
+            ),
+            (
+                FileEntry::new(u64::MAX, vec![1]).unwrap(),
+                HashMap::from([(1, (20, Some(1)))]),
+                "file compressed size overflow",
+            ),
+        ] {
+            let changes = [TocChange::PutFile {
+                path: p.clone(),
+                entry,
+            }];
+            let error =
+                apply_entry_details(&mut details, &changes, &metadata, &block_sizes).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+}

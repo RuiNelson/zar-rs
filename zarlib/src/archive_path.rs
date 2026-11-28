@@ -148,4 +148,20 @@ mod tests {
         let lower = ArchivePath::try_from("file.txt").unwrap();
         assert_ne!(upper, lower);
     }
+
+    #[test]
+    fn displays_each_archive_path_validation_error() {
+        for error in [
+            ArchivePathError::Empty,
+            ArchivePathError::Absolute,
+            ArchivePathError::EmptyComponent,
+            ArchivePathError::DotComponent,
+            ArchivePathError::ParentComponent,
+            ArchivePathError::NulByte,
+            ArchivePathError::Backslash,
+            ArchivePathError::DrivePrefix,
+        ] {
+            assert!(!error.to_string().is_empty());
+        }
+    }
 }
