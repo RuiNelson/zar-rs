@@ -15,7 +15,7 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-version = "0.17.1"
+version = "0.18.0"
 license = "MIT OR Apache-2.0"
 authors = ["Martin Bammer <mrbm74@gmail.com>"]
 

@@ -91,11 +91,42 @@ class VersionUpdateTests(unittest.TestCase):
                 ).text,
                 "3.2.1",
             )
+            self.assertIn(
+                "@3.2.1/zarlib-gui/assets/",
+                metadata.find(
+                    "{http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd}iconUrl"
+                ).text,
+            )
             path = package / "tools/chocolateyInstall.ps1"
             self.assertEqual(
                 path.read_bytes(),
                 update_version.release_urls(before[path].decode(), "3.2.1").encode(),
             )
+            deploy_script = (package / "deploy-choco.ps1").read_text(encoding="utf-8")
+            self.assertIn(f"choco push {name}.3.2.1.nupkg", deploy_script)
+
+        winget_directory = self.root / update_version.WINGET_PACKAGE / "3.2.1"
+        self.assertFalse((self.root / update_version.WINGET_PACKAGE / "0.17.0").exists())
+        version_manifest = (winget_directory / "Brmmm3.ZarRs.yaml").read_text()
+        installer_manifest = (
+            winget_directory / "Brmmm3.ZarRs.installer.yaml"
+        ).read_text()
+        locale_manifest = (
+            winget_directory / "Brmmm3.ZarRs.locale.en-US.yaml"
+        ).read_text()
+        for manifest in (version_manifest, installer_manifest, locale_manifest):
+            self.assertIn("PackageVersion: 3.2.1", manifest)
+        self.assertEqual(installer_manifest.count("/download/3.2.1/"), 2)
+        self.assertIn(
+            "044c811d287c8236e214eec3b0f7e310374a3af30cd4bcd846417333a10eedb9",
+            installer_manifest,
+        )
+        self.assertIn(
+            "9c47bb18bdcdb05762690ebe7a36dbdac73b24028cae50da88eaee23db764ec6",
+            installer_manifest,
+        )
+        self.assertIn("/releases/tag/3.2.1", locale_manifest)
+        self.assertIn("/blob/3.2.1/LICENSE-MIT", locale_manifest)
         self.assertEqual(update_version.plan_updates(self.root, "3.2.1"), {})
 
     def test_dry_run_and_invalid_versions_do_not_modify_files(self):
@@ -171,6 +202,8 @@ class VersionUpdateTests(unittest.TestCase):
             self.root / "Cargo.toml",
             self.root / "packaging/windows/scoop/zar-rs.json",
             self.root / "packaging/windows/chocolatey/zar-rs/zarg.nuspec",
+            self.root / "packaging/windows/chocolatey/zar-rs/deploy-choco.ps1",
+            self.root / "packaging/windows/chocolatey/zar-rs-v3/deploy-choco.ps1",
             self.root / "README.md",
             self.root / "packaging/README.md",
             self.root / "deploy-nuget.sh",

@@ -14,6 +14,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_PATTERN = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 PACKAGE_NAMES = ("zar-rs", "zar-rs-v3")
+WINGET_PACKAGE = Path("packaging/windows/winget/Brmmm3.ZarRs")
+WINGET_FILES = (
+    "Brmmm3.ZarRs.yaml",
+    "Brmmm3.ZarRs.installer.yaml",
+    "Brmmm3.ZarRs.locale.en-US.yaml",
+)
 FIXED_FILES = (
     "Cargo.toml",
     "Cargo.lock",
@@ -32,7 +38,7 @@ FIXED_FILES = (
     *(
         f"packaging/windows/chocolatey/{name}/{file}"
         for name, nuspec in (("zar-rs", "zarg.nuspec"), ("zar-rs-v3", "zarc.nuspec"))
-        for file in (nuspec, "tools/chocolateyInstall.ps1", "deploy-choco.sh")
+        for file in (nuspec, "tools/chocolateyInstall.ps1", "deploy-choco.ps1")
     ),
 )
 
@@ -46,7 +52,30 @@ def manifest_paths(root: Path) -> list[Path]:
         for directory in root.glob(member)
         if directory.is_dir()
     }
-    return sorted({root / path for path in FIXED_FILES} | manifests)
+    return sorted(
+        {root / path for path in FIXED_FILES}
+        | manifests
+        | set(winget_manifest_paths(root))
+    )
+
+
+def winget_manifest_paths(root: Path) -> tuple[Path, ...]:
+    package_directory = root / WINGET_PACKAGE
+    version_directories = [
+        path
+        for path in package_directory.iterdir()
+        if path.is_dir() and all((path / filename).is_file() for filename in WINGET_FILES)
+    ]
+    if len(version_directories) != 1:
+        raise ValueError(
+            "expected exactly one complete Brmmm3.ZarRs winget version directory"
+        )
+    version_directory = version_directories[0]
+    if re.fullmatch(VERSION_PATTERN, version_directory.name) is None:
+        raise ValueError(
+            f"winget manifest directory is not a stable version: {version_directory.name}"
+        )
+    return tuple(version_directory / filename for filename in WINGET_FILES)
 
 
 def replace_field(text: str, pattern: str, value: str, expected: int = 1) -> str:
@@ -54,7 +83,9 @@ def replace_field(text: str, pattern: str, value: str, expected: int = 1) -> str
         pattern, lambda match: match[1] + value + match[2], text, flags=re.MULTILINE
     )
     if count != expected:
-        raise ValueError(f"expected {expected} version field(s), found {count}: {pattern}")
+        raise ValueError(
+            f"expected {expected} version field(s), found {count}: {pattern}"
+        )
     return updated
 
 
@@ -68,7 +99,7 @@ def toml_version(text: str, section: str, version: str) -> str:
 
 def release_urls(text: str, version: str) -> str:
     pattern = (
-        r"((?:https://github\.com/brmmm3/zar-rs/releases/(?:download|tag)"
+        r"((?:https://github\.com/brmmm3/zar-rs/(?:releases/(?:download|tag)|blob)"
         r"|https://raw\.githubusercontent\.com/brmmm3/zar-rs)/)"
         + VERSION_PATTERN
         + r'([/<"\s])'
@@ -92,8 +123,19 @@ def json_text(text: str, data: dict[str, object]) -> str:
 
 def plan_updates(root: Path, version: str) -> dict[Path, str]:
     if re.fullmatch(VERSION_PATTERN, version) is None:
-        raise ValueError("version must be a stable MAJOR.MINOR.PATCH without leading zeros")
-    original = {path: path.read_bytes().decode("utf-8") for path in manifest_paths(root)}
+        raise ValueError(
+            "version must be a stable MAJOR.MINOR.PATCH without leading zeros"
+        )
+    winget_paths = winget_manifest_paths(root)
+    winget_directory = winget_paths[0].parent
+    winget_target_directory = winget_directory.with_name(version)
+    if winget_target_directory != winget_directory and winget_target_directory.exists():
+        raise ValueError(
+            f"winget target directory already exists: {winget_target_directory}"
+        )
+    original = {
+        path: path.read_bytes().decode("utf-8") for path in manifest_paths(root)
+    }
     updated = original.copy()
     workspace = tomllib.loads(original[root / "Cargo.toml"])
     old_version = workspace["workspace"]["package"]["version"]
@@ -162,7 +204,9 @@ def plan_updates(root: Path, version: str) -> dict[Path, str]:
             version,
         )
     path = root / "csharpzarlib/ZarLib/ZarLib.csproj"
-    updated[path] = replace_field(original[path], r"(<Version>)[^<]+(</Version>)", version)
+    updated[path] = replace_field(
+        original[path], r"(<Version>)[^<]+(</Version>)", version
+    )
     for filename in ("package.json", "package-lock.json"):
         path = root / "wasizarlib/nodejs" / filename
         data = json.loads(original[path])
@@ -184,15 +228,32 @@ def plan_updates(root: Path, version: str) -> dict[Path, str]:
             replace_field(original[path], r"(<version>)[^<]+(</version>)", version),
             version,
         )
+        updated[path] = replace_field(
+            updated[path],
+            rf"(<iconUrl>https://cdn\.jsdelivr\.net/gh/brmmm3/zar-rs@){VERSION_PATTERN}(/zarlib-gui/assets/)",
+            version,
+        )
         path = package / "tools/chocolateyInstall.ps1"
         updated[path] = release_urls(original[path], version)
-        path = package / "deploy-choco.sh"
+        path = package / "deploy-choco.ps1"
         updated[path] = replace_field(
-            original[path], rf"({re.escape(name)}\.){VERSION_PATTERN}(\.nupkg)", version
+            original[path],
+            rf"(^choco push {re.escape(name)}\.){VERSION_PATTERN}(\.nupkg\b)",
+            version,
         )
 
+    for path in winget_paths:
+        text = replace_field(
+            original[path], rf"(^PackageVersion: ){VERSION_PATTERN}(\r?$)", version
+        )
+        if path.name != "Brmmm3.ZarRs.yaml":
+            text = release_urls(text, version)
+        updated[path] = text
+
     path = root / "packaging/windows/zar-rs.iss"
-    updated[path] = replace_field(original[path], r'(#define AppVersion ")[^"]+(")', version)
+    updated[path] = replace_field(
+        original[path], r'(#define AppVersion ")[^"]+(")', version
+    )
     updated[path] = replace_field(
         updated[path], rf"(/DAppVersion=){VERSION_PATTERN}( )", version
     )
@@ -211,7 +272,9 @@ def plan_updates(root: Path, version: str) -> dict[Path, str]:
     )
     path = root / "packaging/README.md"
     updated[path] = replace_field(
-        original[path], rf"(choco install zar-rs --version ){VERSION_PATTERN}( )", version
+        original[path],
+        rf"(choco install zar-rs --version ){VERSION_PATTERN}( )",
+        version,
     )
     updated[path] = replace_field(
         updated[path], rf"(/DAppVersion=){VERSION_PATTERN}([ \t])", version
@@ -241,20 +304,35 @@ def plan_updates(root: Path, version: str) -> dict[Path, str]:
 def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="stable release version, for example 0.15.0")
-    parser.add_argument("--dry-run", action="store_true", help="preview without writing files")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="preview without writing files"
+    )
     args = parser.parse_args(argv)
     try:
+        winget_directory = winget_manifest_paths(root)[0].parent
+        winget_target_directory = winget_directory.with_name(args.version)
         updates = plan_updates(root, args.version)
         for path, text in updates.items():
             if not args.dry_run:
                 path.write_bytes(text.encode("utf-8"))
-            print(f"{'Would update' if args.dry_run else 'Updated'} {path.relative_to(root)}")
-        if not updates:
+            print(
+                f"{'Would update' if args.dry_run else 'Updated'} {path.relative_to(root)}"
+            )
+        if winget_target_directory != winget_directory:
+            if not args.dry_run:
+                winget_directory.rename(winget_target_directory)
+            print(
+                f"{'Would rename' if args.dry_run else 'Renamed'} "
+                f"{winget_directory.relative_to(root)} to "
+                f"{winget_target_directory.relative_to(root)}"
+            )
+        if not updates and winget_target_directory == winget_directory:
             print(f"All package versions already match {args.version}.")
         print(
             "Warning: download checksums are unchanged. Replace Scoop and Chocolatey "
             "checksums with hashes of the new release artifacts before publishing. "
-            "Update the Arch PKGBUILD's pinned source revision and checksum before building.",
+            "Run scripts/update_checksums.py to refresh those checksums and the tagged "
+            "Arch source revision before publishing or building.",
             file=sys.stderr,
         )
     except (OSError, ValueError, KeyError, ET.ParseError) as error:

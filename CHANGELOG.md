@@ -5,6 +5,8 @@ until a version is released.
 
 ## Unreleased
 
+## 0.18.0 - 2026-11-28
+
 ### Added
 
 - Added optional commit names and descriptions to create/add, commit

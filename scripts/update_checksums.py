@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Update Scoop and Chocolatey checksums from a published GitHub release."""
+"""Update package checksums and the pinned Arch source from a GitHub release."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -11,7 +12,7 @@ import re
 import sys
 from urllib.request import Request, urlopen
 
-from update_version import ROOT, VERSION_PATTERN, json_text
+from update_version import ROOT, VERSION_PATTERN, json_text, replace_field
 
 ASSETS = {
     "x86_64": "zar-rs-windows-x86_64.zip",
@@ -19,6 +20,8 @@ ASSETS = {
     "x86_64-v3": "zar-rs-windows-x86_64-v3.zip",
 }
 RELEASE = "https://github.com/brmmm3/zar-rs/releases"
+REPOSITORY = "https://github.com/brmmm3/zar-rs"
+COMMIT_PATTERN = r"[0-9a-f]{40}"
 
 
 class ReleaseAssets(HTMLParser):
@@ -63,13 +66,53 @@ def fetch_checksums(version: str) -> dict[str, str]:
     return assets.checksums()
 
 
-def plan_updates(root: Path, version: str, checksums: dict[str, str]) -> dict[Path, str]:
+def fetch_tag_commit(version: str) -> str:
+    request = Request(
+        f"https://api.github.com/repos/brmmm3/zar-rs/commits/{version}",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "zar-rs-checksum-updater",
+        },
+    )
+    with urlopen(request, timeout=30) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    commit = payload.get("sha") if isinstance(payload, dict) else None
+    if not isinstance(commit, str) or re.fullmatch(COMMIT_PATTERN, commit) is None:
+        raise ValueError(f"release tag {version} did not resolve to a commit hash")
+    return commit
+
+
+def fetch_pkgbuild_checksum(commit: str) -> str:
+    if re.fullmatch(COMMIT_PATTERN, commit) is None:
+        raise ValueError("expected a 40-character lowercase commit hash")
+    request = Request(
+        f"{REPOSITORY}/archive/{commit}.tar.gz",
+        headers={"User-Agent": "zar-rs-checksum-updater"},
+    )
+    digest = hashlib.sha256()
+    with urlopen(request, timeout=60) as response:
+        while chunk := response.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def plan_updates(
+    root: Path,
+    version: str,
+    checksums: dict[str, str],
+    commit: str,
+    pkgbuild_checksum: str,
+) -> dict[Path, str]:
     if re.fullmatch(VERSION_PATTERN, version) is None:
         raise ValueError("version must be a stable MAJOR.MINOR.PATCH without leading zeros")
     if set(checksums) != set(ASSETS) or any(
         re.fullmatch(r"[0-9a-f]{64}", digest) is None for digest in checksums.values()
     ):
         raise ValueError("expected a SHA-256 digest for each Windows release asset")
+    if re.fullmatch(COMMIT_PATTERN, commit) is None:
+        raise ValueError("expected a 40-character lowercase commit hash")
+    if re.fullmatch(r"[0-9a-f]{64}", pkgbuild_checksum) is None:
+        raise ValueError("expected a SHA-256 digest for the Arch source archive")
 
     updated: dict[Path, str] = {}
     for package, architectures in (
@@ -106,6 +149,20 @@ def plan_updates(root: Path, version: str, checksums: dict[str, str]) -> dict[Pa
                 raise ValueError(f"{installer}: expected one checksum for {name}, found {count}")
         updated[installer] = text
 
+    arch = root / "packaging/linux/arch/PKGBUILD"
+    original = arch.read_bytes().decode("utf-8")
+    pkgvers = re.findall(
+        rf"^pkgver=({VERSION_PATTERN})\r?$", original, flags=re.MULTILINE
+    )
+    if pkgvers != [version]:
+        raise ValueError(f"{arch}: pkgver does not match release {version}")
+    text = replace_field(original, rf"(^_commit=){COMMIT_PATTERN}(\r?$)", commit)
+    updated[arch] = replace_field(
+        text,
+        r"(^sha256sums=\(')[0-9a-f]{64}('\)\r?$)",
+        pkgbuild_checksum,
+    )
+
     return {path: text for path, text in updated.items() if text.encode("utf-8") != path.read_bytes()}
 
 
@@ -120,7 +177,10 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
         )["version"]
         if re.fullmatch(VERSION_PATTERN, version) is None:
             raise ValueError("version must be a stable MAJOR.MINOR.PATCH without leading zeros")
-        updates = plan_updates(root, version, fetch_checksums(version))
+        checksums = fetch_checksums(version)
+        commit = fetch_tag_commit(version)
+        pkgbuild_checksum = fetch_pkgbuild_checksum(commit)
+        updates = plan_updates(root, version, checksums, commit, pkgbuild_checksum)
         for path, text in updates.items():
             if not args.dry_run:
                 path.write_bytes(text.encode("utf-8"))
