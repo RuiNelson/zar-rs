@@ -2,7 +2,7 @@
 name = "zarlib"
 description = "ZAR archive library with compression, deduplication, and commit-based history"
 documentation = "https://github.com/brmmm3/zar-rs/blob/master/doc/zarlib-developer-guide.md"
-homepage = "https://github.com/brmmm3/zar-rs"
+homepage = "https://brmmm3.github.io/zar-rs"
 repository = "https://github.com/brmmm3/zar-rs"
 version.workspace = true
 edition.workspace = true
@@ -19,13 +19,22 @@ xxhash-rust.workspace = true
 zeroize.workspace = true
 rayon.workspace = true
 fancy-regex = "0.20.2"
-flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+flate2 = { version = "1.1", default-features = false, features = [
+    "rust_backend",
+] }
 sysinfo = "0.40"
 libc = "0.2"
 zstd = "0.14.3"
 tempfile = "3"
 tar = { version = "0.4", default-features = false }
-sevenz-rust2 = { version = "0.25", default-features = false, features = ["bzip2", "ppmd", "brotli", "deflate", "lz4", "zstd"] }
+sevenz-rust2 = { version = "0.25", default-features = false, features = [
+    "bzip2",
+    "ppmd",
+    "brotli",
+    "deflate",
+    "lz4",
+    "zstd",
+] }
 rars = { version = "0.13.0", default-features = false }
 libmkiso = { version = "0.1.5", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
@@ -33,8 +42,13 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 [dev-dependencies]
 clap.workspace = true
 indicatif.workspace = true
-rars = { version = "0.13.0", default-features = false, features = ["write", "encryption"] }
-sevenz-rust2 = { version = "0.25", default-features = false, features = ["compress"] }
+rars = { version = "0.13.0", default-features = false, features = [
+    "write",
+    "encryption",
+] }
+sevenz-rust2 = { version = "0.25", default-features = false, features = [
+    "compress",
+] }
 
 [target.'cfg(not(target_os = "wasi"))'.dependencies]
 crossbeam-channel = "0.5"

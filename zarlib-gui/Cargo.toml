@@ -2,7 +2,7 @@
 name = "zarlib-gui"
 description = "Graphical user interface for managing ZAR archives"
 documentation = "https://github.com/brmmm3/zar-rs/blob/master/zarlib-gui/README.md"
-homepage = "https://github.com/brmmm3/zar-rs"
+homepage = "https://brmmm3.github.io/zar-rs"
 repository = "https://github.com/brmmm3/zar-rs"
 version.workspace = true
 edition.workspace = true

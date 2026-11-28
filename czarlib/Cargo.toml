@@ -2,7 +2,7 @@
 name = "czarlib"
 description = "C language bindings for zarlib"
 documentation = "https://github.com/brmmm3/zar-rs/blob/master/czarlib/README.md"
-homepage = "https://github.com/brmmm3/zar-rs"
+homepage = "https://brmmm3.github.io/zar-rs"
 repository = "https://github.com/brmmm3/zar-rs"
 version.workspace = true
 edition.workspace = true
