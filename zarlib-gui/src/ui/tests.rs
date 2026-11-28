@@ -2464,6 +2464,15 @@ fn saving_cached_additions_appends_one_commit() {
         std::fs::write(&input, name).unwrap();
         app.show_operation(OperationKind::AddToArchive);
         app.operation.input_paths.push(input);
+        app.operation.commit_name = if name == "first.txt" {
+            "first"
+        } else {
+            "second"
+        }
+        .into();
+        if name == "first.txt" {
+            app.operation.commit_description = "First addition".into();
+        }
         let form = std::mem::take(&mut app.operation);
         app.start_cached_add(form);
         wait_for_worker(&mut app);
@@ -2474,12 +2483,10 @@ fn saving_cached_additions_appends_one_commit() {
     assert!(app.report.is_none(), "{:?}", app.report);
     assert!(!app.has_unsaved_changes);
     assert!(app.overlay_cache.is_none());
-    assert_eq!(
-        operations::info_archive(archive.to_str().unwrap(), false)
-            .unwrap()
-            .len(),
-        2
-    );
+    let commits = operations::info_archive(archive.to_str().unwrap(), false).unwrap();
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[1].name.as_deref(), Some("second"));
+    assert_eq!(commits[1].description.as_deref(), Some("First addition"));
     assert_eq!(app.commit_ids.len(), 2);
     let toc = operations::list_archive(archive.to_str().unwrap(), None, None).unwrap();
     assert!(toc.get(&ArchivePath::new("first.txt").unwrap()).is_some());
@@ -2505,6 +2512,10 @@ fn encrypted_cached_additions_save_as_one_encrypted_commit() {
         app.operation.password = "secret".to_owned();
         app.operation.password_confirm = "secret".to_owned();
         app.operation.encryption_scope = 0;
+        if name == "first.txt" {
+            app.operation.commit_name = "encrypted".into();
+            app.operation.commit_description = "Private".into();
+        }
         click_add_archive_action(&mut app);
         wait_for_worker(&mut app);
         assert!(app.report.is_none(), "{:?}", app.report);
@@ -2515,6 +2526,12 @@ fn encrypted_cached_additions_save_as_one_encrypted_commit() {
     let commits = operations::info_archive(archive.to_str().unwrap(), false).unwrap();
     assert_eq!(commits.len(), 2);
     assert!(commits[1].header_encrypted && commits[1].data_encrypted);
+    let passwords = PasswordSet::new(Some(b"secret".to_vec()));
+    let unlocked =
+        operations::info_archive_with_passwords(archive.to_str().unwrap(), false, &passwords)
+            .unwrap();
+    assert_eq!(unlocked[1].name.as_deref(), Some("encrypted"));
+    assert_eq!(unlocked[1].description.as_deref(), Some("Private"));
     let output = directory.path().join("extracted.txt");
     operations::extract_single_file(
         archive.to_str().unwrap(),
@@ -4790,6 +4807,8 @@ fn new_archive_is_created_in_temporary_storage_until_saved() {
     let mut form = app.new_operation_form(OperationKind::NewArchive, archive.to_str().unwrap());
     form.input_paths.push(input);
     form.save_user = true;
+    form.commit_name = "initial.backup".to_owned();
+    form.commit_description = "First snapshot\nwith notes.".to_owned();
     app.start_operation(form);
     wait_for_worker(&mut app);
 
@@ -4802,16 +4821,51 @@ fn new_archive_is_created_in_temporary_storage_until_saved() {
             .user
             .is_some()
     );
+    let info = operations::info_archive(&app.read_archive, false).unwrap();
+    assert_eq!(info[0].name.as_deref(), Some("initial.backup"));
+    assert_eq!(
+        info[0].description.as_deref(),
+        Some("First snapshot\nwith notes.")
+    );
     app.show_operation(OperationKind::AddToArchive);
     app.operation.compression_level = "7".to_owned();
     app.close_operation();
     assert!(app.save_archive_to(archive.to_string_lossy().into_owned()));
     wait_for_worker(&mut app);
     assert!(archive.exists());
+    let info = operations::info_archive(archive.to_str().unwrap(), false).unwrap();
+    assert_eq!(info[0].name.as_deref(), Some("initial.backup"));
+    assert_eq!(
+        info[0].description.as_deref(),
+        Some("First snapshot\nwith notes.")
+    );
     assert_eq!(app.archive, archive.to_string_lossy());
     assert!(!app.has_unsaved_changes);
     app.show_operation(OperationKind::AddToArchive);
     assert_eq!(app.operation.compression_level, "7");
+}
+
+#[test]
+fn new_archive_preserves_commit_details_with_encrypted_header() {
+    let mut app = ZargApp::default();
+    let mut form = app.new_operation_form(OperationKind::NewArchive, "");
+    form.commit_name = "encrypted".into();
+    form.commit_description = "Private notes".into();
+    form.password_is_set = true;
+    form.password = "secret".into();
+    form.password_confirm = "secret".into();
+    app.start_operation(form);
+    wait_for_worker(&mut app);
+
+    let locked = operations::info_archive(&app.read_archive, false).unwrap();
+    assert!(locked[0].header_encrypted);
+    assert_eq!(locked[0].name, None);
+    assert_eq!(locked[0].description, None);
+    let passwords = PasswordSet::new(Some(b"secret".to_vec()));
+    let unlocked =
+        operations::info_archive_with_passwords(&app.read_archive, false, &passwords).unwrap();
+    assert_eq!(unlocked[0].name.as_deref(), Some("encrypted"));
+    assert_eq!(unlocked[0].description.as_deref(), Some("Private notes"));
 }
 
 #[test]
@@ -4824,6 +4878,9 @@ fn empty_new_archive_is_created_in_temporary_storage() {
     assert!(app.has_unsaved_changes);
     assert!(app.archive.is_empty());
     assert!(!app.read_archive.is_empty());
+    let info = operations::info_archive(&app.read_archive, false).unwrap();
+    assert_eq!(info[0].name, None);
+    assert_eq!(info[0].description, None);
     assert!(
         operations::list_archive(&app.read_archive, None, None)
             .unwrap()
@@ -4999,6 +5056,8 @@ fn add_to_unsaved_new_archive_uses_working_archive() {
     assert_eq!(app.operation.archive, app.read_archive);
     app.operation.compression_level = "6".to_owned();
     app.operation.input_paths.extend([input, other_input]);
+    app.operation.commit_name = "working_add".into();
+    app.operation.commit_description = "Working archive".into();
     click_add_archive_action(&mut app);
     assert!(!app.can_add_to_archive());
     wait_for_worker(&mut app);
@@ -5009,6 +5068,10 @@ fn add_to_unsaved_new_archive_uses_working_archive() {
     assert!(app.report.is_none(), "{:?}", app.report);
     assert!(app.entries.iter().any(|(path, _)| path == "added.txt"));
     assert!(app.entries.iter().any(|(path, _)| path == "second.txt"));
+    let commits = operations::info_archive(&app.read_archive, false).unwrap();
+    let added = commits.last().unwrap();
+    assert_eq!(added.name.as_deref(), Some("working_add"));
+    assert_eq!(added.description.as_deref(), Some("Working archive"));
     app.show_operation(OperationKind::AddToArchive);
     assert_eq!(app.operation.compression_level, "6");
     assert!(app.operation.input_paths.is_empty());
@@ -5136,6 +5199,8 @@ fn dropping_into_archive_folder_adds_files_and_folders_without_replacing_root() 
         assert!(!app.add_dropped_paths(vec![existing.join("same.txt")]));
         assert_eq!(app.operation.input_paths.len(), 2);
         assert!(!app.expanded_tree_dirs.contains("target"));
+        app.operation.commit_name = "folder_add".into();
+        app.operation.commit_description = "Added to folder".into();
         click_add_archive_action(&mut app);
         wait_for_worker(&mut app);
         assert!(app.report.is_none(), "{:?}", app.report);
@@ -5164,6 +5229,10 @@ fn dropping_into_archive_folder_adds_files_and_folders_without_replacing_root() 
             || PathBuf::from(&app.read_archive),
             |directory| directory.path().join("view.zar"),
         );
+        let commits = operations::info_archive(archive.to_str().unwrap(), false).unwrap();
+        let added = commits.last().unwrap();
+        assert_eq!(added.name.as_deref(), Some("folder_add"));
+        assert_eq!(added.description.as_deref(), Some("Added to folder"));
         for (path, expected) in [
             ("same.txt", &b"original"[..]),
             ("target/same.txt", &b"incoming"[..]),
@@ -5179,6 +5248,15 @@ fn dropping_into_archive_folder_adds_files_and_folders_without_replacing_root() 
             )
             .unwrap();
             assert_eq!(std::fs::read(output).unwrap(), expected);
+        }
+        if staged {
+            app.save_archive();
+            wait_for_worker(&mut app);
+            assert!(app.report.is_none(), "{:?}", app.report);
+            let commits = operations::info_archive(&app.read_archive, false).unwrap();
+            let added = commits.last().unwrap();
+            assert_eq!(added.name.as_deref(), Some("folder_add"));
+            assert_eq!(added.description.as_deref(), Some("Added to folder"));
         }
     }
 }

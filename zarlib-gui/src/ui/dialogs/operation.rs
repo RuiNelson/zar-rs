@@ -175,14 +175,16 @@ impl OperationKind {
 pub(in crate::ui) enum NewArchiveTab {
     #[default]
     General,
+    Metadata,
     Advanced,
     Encryption,
     Filters,
 }
 
 impl NewArchiveTab {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::General,
+        Self::Metadata,
         Self::Advanced,
         Self::Encryption,
         Self::Filters,
@@ -191,6 +193,7 @@ impl NewArchiveTab {
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Metadata => "Metadata",
             Self::Advanced => "Advanced",
             Self::Encryption => "Encryption",
             Self::Filters => "Filters",
@@ -203,6 +206,7 @@ pub(in crate::ui) enum AddArchiveTab {
     #[default]
     Files,
     Compression,
+    Metadata,
     Advanced,
     Unlock,
     Encryption,
@@ -210,9 +214,10 @@ pub(in crate::ui) enum AddArchiveTab {
 }
 
 impl AddArchiveTab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Files,
         Self::Compression,
+        Self::Metadata,
         Self::Advanced,
         Self::Unlock,
         Self::Encryption,
@@ -223,6 +228,7 @@ impl AddArchiveTab {
         match self {
             Self::Files => "Files",
             Self::Compression => "Compression",
+            Self::Metadata => "Metadata",
             Self::Advanced => "Advanced",
             Self::Unlock => "Unlock",
             Self::Encryption => "Encryption",
@@ -342,7 +348,11 @@ impl ZargApp {
                         .show(ui, |ui| {
                             self.render_new_archive_tabs(ui);
                             ui.separator();
-                            self.render_new_archive_scroll_area(ui);
+                            if self.operation.new_archive_tab == NewArchiveTab::Metadata {
+                                self.render_new_archive_tab_contents(ui);
+                            } else {
+                                self.render_new_archive_scroll_area(ui);
+                            }
                         });
                 } else if kind == OperationKind::AddToArchive {
                     egui::Panel::bottom("operation-actions")
@@ -356,6 +366,8 @@ impl ZargApp {
                             ui.separator();
                             if self.operation.add_archive_tab == AddArchiveTab::Files {
                                 self.render_add_archive_files(ui);
+                            } else if self.operation.add_archive_tab == AddArchiveTab::Metadata {
+                                self.render_add_archive_tab_contents(ui);
                             } else {
                                 egui::ScrollArea::vertical()
                                     .id_salt((
@@ -1277,7 +1289,7 @@ impl ZargApp {
             });
         }
     }
-    fn render_new_archive_tabs(&mut self, ui: &mut egui::Ui) -> [egui::Response; 4] {
+    fn render_new_archive_tabs(&mut self, ui: &mut egui::Ui) -> [egui::Response; 5] {
         ui.horizontal_wrapped(|ui| {
             NewArchiveTab::ALL.map(|tab| {
                 ui.selectable_value(&mut self.operation.new_archive_tab, tab, tab.label())
@@ -1305,6 +1317,7 @@ impl ZargApp {
                 }
                 self.render_compression_options(ui);
             }
+            NewArchiveTab::Metadata => self.render_commit_metadata(ui),
             NewArchiveTab::Advanced => {
                 self.render_archive_checkboxes(ui, OperationKind::NewArchive);
             }
@@ -1313,6 +1326,42 @@ impl ZargApp {
             }
             NewArchiveTab::Filters => self.render_filter_fields(ui),
         }
+    }
+
+    fn render_commit_metadata(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            let remaining_width = (ui.available_width() - 115.0).max(40.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.operation.commit_name)
+                    .id(egui::Id::unique("new-archive-commit-name"))
+                    .char_limit(64)
+                    .desired_width(remaining_width),
+            );
+            ui.weak(format!(
+                "{} remaining",
+                64_usize.saturating_sub(self.operation.commit_name.chars().count())
+            ));
+        });
+        if !self.operation.valid_commit_name() {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Name may contain only ASCII letters, digits, underscores, and periods.",
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.label("Description");
+            ui.weak(format!(
+                "{} remaining",
+                1024_usize.saturating_sub(self.operation.commit_description.chars().count())
+            ));
+        });
+        ui.add_sized(
+            [ui.available_width(), ui.available_height().max(40.0)],
+            egui::TextEdit::multiline(&mut self.operation.commit_description)
+                .id(egui::Id::unique("new-archive-commit-description"))
+                .char_limit(1024),
+        );
     }
 
     fn render_add_archive_tabs(&mut self, ui: &mut egui::Ui) -> Vec<egui::Response> {
@@ -1369,6 +1418,7 @@ impl ZargApp {
             AddArchiveTab::Compression => {
                 self.render_compression_options(ui);
             }
+            AddArchiveTab::Metadata => self.render_commit_metadata(ui),
             AddArchiveTab::Advanced => {
                 self.render_archive_checkboxes(ui, OperationKind::AddToArchive);
             }
@@ -1555,7 +1605,18 @@ impl ZargApp {
                 );
             }
         }
+        if kind == OperationKind::NewArchive
+            && self.operation.new_archive_tab != NewArchiveTab::Metadata
+            && !self.operation.valid_commit_name()
+        {
+            ui.colored_label(ui.visuals().error_fg_color, "Invalid name (Metadata tab).");
+        }
         if kind == OperationKind::AddToArchive {
+            if self.operation.add_archive_tab != AddArchiveTab::Metadata
+                && !self.operation.valid_commit_name()
+            {
+                ui.colored_label(ui.visuals().error_fg_color, "Invalid name (Metadata tab).");
+            }
             if self.operation.add_archive_tab != AddArchiveTab::Encryption
                 && self.operation.password != self.operation.password_confirm
             {
@@ -1603,11 +1664,16 @@ impl ZargApp {
             let encrypted_password_is_valid =
                 !self.operation.password_is_set || !self.operation.password.is_empty();
             let can_start = match kind {
-                OperationKind::NewArchive => passwords_match && encrypted_password_is_valid,
+                OperationKind::NewArchive => {
+                    passwords_match
+                        && encrypted_password_is_valid
+                        && self.operation.valid_commit_name()
+                }
                 OperationKind::AddToArchive => {
                     !self.operation.input_paths.is_empty()
                         && passwords_match
                         && encrypted_password_is_valid
+                        && self.operation.valid_commit_name()
                         && self
                             .operation
                             .commit_unlocks

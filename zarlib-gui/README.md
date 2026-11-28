@@ -44,8 +44,11 @@ double-clicking it.
 ![New archive dialog showing compression settings](../doc/media/zarg-new.png)
 
 Choose **New** to configure a new archive. General sets compression level and
-block size; Advanced controls metadata and input handling; Encryption chooses
-the algorithm, scope, and password; Filters restrict the included paths. The
+block size; Metadata sets an optional first-commit name and description;
+Advanced controls file metadata and input handling; Encryption chooses the
+algorithm, scope, and password; Filters restrict the included paths. Commit
+names allow up to 64 ASCII letters, digits, underscores, or periods;
+descriptions allow up to 1024 characters. The
 new archive starts as an unsaved session; add files and use **Save** or
 **Save as** to write it. Press **Alt+N** to activate New.
 
@@ -54,10 +57,13 @@ new archive starts as an unsaved session; add files and use **Save** or
 ![Add to archive dialog with its file, compression, advanced, encryption, and filter tabs](../doc/media/zarg-add.png)
 
 Use **Add** or drop files into the main window. Select inputs on the Files tab
-and review compression, metadata, encryption, and filters on the other tabs.
+and use Metadata for the optional commit name and description. Review
+compression, file metadata, encryption, and filters on the other tabs.
 The Unlock tab is available when existing encrypted commits need passwords.
 Add records a new commit; the archive's existing history remains available.
 Press **Alt+A** to activate Add when it is enabled.
+When staged additions are saved together as one commit, its name and description
+are the latest nonempty values supplied for each field.
 
 ### Extract
 

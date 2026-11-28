@@ -262,7 +262,7 @@ pub fn save_overlay_archive(
         let assembled_path = assembled
             .to_str()
             .ok_or("temporary archive path is not valid UTF-8")?;
-        join_archive_with_encryption(
+        join_archive_internal(
             assembled_path,
             &first_id,
             &last_id,
@@ -270,6 +270,7 @@ pub fn save_overlay_archive(
             None,
             passwords,
             encryption,
+            true,
         )?;
         let saved_commits = super::info::info_archive(assembled_path, false)?;
         saved_commits
@@ -343,10 +344,26 @@ pub fn join_archive_with_encryption(
     archive: &str,
     from_id: &str,
     to_id: &str,
+    options: EncodingOptions,
+    progress: Option<&dyn Progress>,
+    passwords: &PasswordSet,
+    encryption: Option<(&[u8], ContentAead, EncryptionScope)>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    join_archive_internal(
+        archive, from_id, to_id, options, progress, passwords, encryption, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn join_archive_internal(
+    archive: &str,
+    from_id: &str,
+    to_id: &str,
     mut options: EncodingOptions,
     progress: Option<&dyn Progress>,
     passwords: &PasswordSet,
     encryption: Option<(&[u8], ContentAead, EncryptionScope)>,
+    preserve_commit_details: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let encoding_warning = resolve_encoding_options(&mut options);
     if let (Some(progress), Some(warning)) = (progress, encoding_warning.as_deref()) {
@@ -508,6 +525,7 @@ pub fn join_archive_with_encryption(
     let mut written_references = BTreeMap::<ArchivePath, FileEntry>::new();
     let mut historical_blocks = HashMap::<[u8; 4], HashMap<u32, Vec<u8>>>::new();
     let mut custom_metadata = HashMap::new();
+    let mut commit_details = HashMap::new();
     let mut joined_special = BTreeMap::<ArchivePath, TocEntry>::new();
     let mut joined_metadata = BTreeMap::<ArchivePath, crate::EntryMetadata>::new();
     let limits = CommitValidationLimits::default();
@@ -546,6 +564,16 @@ pub fn join_archive_with_encryption(
             blocks.insert(block.block_index, contents);
         }
         super::meta::merge_custom_metadata(&mut custom_metadata, &header.metadata);
+        if preserve_commit_details {
+            for key in [
+                super::commit_details::COMMIT_NAME_KEY,
+                super::commit_details::COMMIT_DESCRIPTION_KEY,
+            ] {
+                if let Some(value) = header.metadata.get(key) {
+                    commit_details.insert(key.to_owned(), value.clone());
+                }
+            }
+        }
         Toc::check_available_blocks(&header.changes, &commit.block_indices)?;
         joined_toc.apply_archive_commit(commit.header.commit_id, &header.changes)?;
         let metadata: HashMap<_, _> = header
@@ -914,6 +942,7 @@ pub fn join_archive_with_encryption(
     let mut group_sizes = group_size_metadata(&logical_header, &block_sizes)?;
     group_sizes.extend(custom_metadata);
     group_sizes.extend(commit_metadata(None)?);
+    group_sizes.extend(commit_details);
     let header_bytes = logical_header.with_metadata(group_sizes).encode()?;
     let data_section_size = data.len() as u64;
     let temp_ch = CommitHeader::new(0, new_commit_id, data_section_size, 0)?;

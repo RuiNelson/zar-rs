@@ -627,6 +627,8 @@ pub(super) struct OperationForm {
     // (key, original value, edited value, remove) of existing custom metadata.
     meta_items: Vec<(String, String, String, bool)>,
     meta_new: Vec<(String, String)>,
+    commit_name: String,
+    commit_description: String,
     block_size: String,
     compression_level: String,
     include_files: String,
@@ -709,6 +711,14 @@ impl OperationForm {
             .iter()
             .any(|(_, original, edited, remove)| *remove || original != edited)
             || self.meta_new.iter().any(|(key, _)| !key.trim().is_empty())
+    }
+
+    fn valid_commit_name(&self) -> bool {
+        self.commit_name.len() <= 64
+            && self
+                .commit_name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
     }
 
     fn unlock_passwords(&self) -> Result<PasswordSet, Box<dyn std::error::Error>> {
@@ -2532,17 +2542,24 @@ impl ZargApp {
                     let add_encryption = encryption
                         .as_ref()
                         .map(|(password, aead, scope)| (password.as_bytes(), *aead, *scope));
-                    if let Some(folder) = &form.input_archive_folder {
-                        operations::add_overlay_in_folder_with_encoding_progress_and_filters_and_encryption(
-                            &base, cache, &form.input_paths, folder, options, Some(&progress),
-                            input, &filters, add_encryption, &passwords,
-                        )?;
-                    } else {
-                        operations::add_overlay_with_encoding_progress_and_filters_and_encryption(
-                            &base, cache, &form.input_paths, options, Some(&progress), input,
-                            &filters, add_encryption, &passwords,
-                        )?;
-                    }
+                    operations::add_overlay_with_commit_details(
+                        &base,
+                        cache,
+                        &form.input_paths,
+                        form.input_archive_folder.as_ref(),
+                        options,
+                        Some(&progress),
+                        input,
+                        &filters,
+                        add_encryption,
+                        &passwords,
+                        operations::CommitDetails {
+                            name: (!form.commit_name.is_empty())
+                                .then_some(form.commit_name.as_str()),
+                            description: (!form.commit_description.is_empty())
+                                .then_some(form.commit_description.as_str()),
+                        },
+                    )?;
                     let mut commits = operations::info_archive(&base, false)?;
                     let overlay_commits = operations::info_archive(cache, false)?;
                     let mut remembered: BTreeMap<_, _> = form
@@ -8207,6 +8224,8 @@ fn build_job(
             let options = form.encoding()?;
             let filters = form.filters()?;
             let paths = form.input_paths;
+            let commit_name = form.commit_name;
+            let commit_description = form.commit_description;
             let strict = form.strict;
             let input = CreateInputOptions {
                 save_metadata: form.metadata,
@@ -8226,7 +8245,7 @@ fn build_job(
             ][form.encryption_scope.min(2)];
             Box::new(move || {
                 let encryption = password.as_deref().map(|password| (password, aead, scope));
-                operations::create_archive_with_password_progress_and_filters_and_encryption(
+                operations::create_archive_with_commit_details(
                     &archive,
                     &paths,
                     strict,
@@ -8236,6 +8255,11 @@ fn build_job(
                     CreateFilterOptions {
                         input,
                         filters: &filters,
+                    },
+                    operations::CommitDetails {
+                        name: (!commit_name.is_empty()).then_some(commit_name.as_str()),
+                        description: (!commit_description.is_empty())
+                            .then_some(commit_description.as_str()),
                     },
                 )
                 .map(|report| {
@@ -8257,6 +8281,8 @@ fn build_job(
             let passwords = form.unlock_passwords()?;
             let paths = form.input_paths;
             let folder = form.input_archive_folder;
+            let commit_name = form.commit_name;
+            let commit_description = form.commit_description;
             let input = AddInputOptions {
                 save_metadata: form.metadata,
                 save_modification_time: form.dates,
@@ -8278,13 +8304,26 @@ fn build_job(
                 let encryption = new_password
                     .as_deref()
                     .map(|password| (password, aead, scope));
+                let details = operations::CommitDetails {
+                    name: (!commit_name.is_empty()).then_some(commit_name.as_str()),
+                    description: (!commit_description.is_empty())
+                        .then_some(commit_description.as_str()),
+                };
                 let result = if let Some(folder) = &folder {
-                    operations::add_archive_in_folder_with_encoding_progress_and_filters_and_encryption(
-                        &archive, &paths, folder, options, Some(progress.as_ref()), input,
-                        &filters, encryption, &passwords,
+                    operations::add_archive_in_folder_with_commit_details(
+                        &archive,
+                        &paths,
+                        folder,
+                        options,
+                        Some(progress.as_ref()),
+                        input,
+                        &filters,
+                        encryption,
+                        &passwords,
+                        details,
                     )
                 } else {
-                    operations::add_archive_with_encoding_progress_and_filters_and_encryption(
+                    operations::add_archive_with_commit_details(
                         &archive,
                         &paths,
                         options,
@@ -8293,6 +8332,7 @@ fn build_job(
                         &filters,
                         encryption,
                         &passwords,
+                        details,
                     )
                 };
                 result

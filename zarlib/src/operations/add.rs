@@ -470,6 +470,65 @@ pub fn add_archive_in_folder_with_encoding_progress_and_filters_and_encryption(
     )
 }
 
+/// Adds a commit with optional details under a folder in the archive.
+#[allow(clippy::too_many_arguments)]
+pub fn add_archive_in_folder_with_commit_details(
+    archive: &str,
+    paths: &[PathBuf],
+    folder: &ArchivePath,
+    options: EncodingOptions,
+    progress: Option<&dyn Progress>,
+    input_options: AddInputOptions,
+    filters: &FilterSet,
+    encryption: Option<(&[u8], ContentAead, EncryptionScope)>,
+    passwords: &PasswordSet,
+    details: super::CommitDetails<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    add_with_base(
+        archive,
+        paths,
+        options,
+        progress,
+        input_options,
+        filters,
+        encryption,
+        passwords,
+        None,
+        Some(folder),
+        details,
+    )
+}
+
+/// Adds a commit with optional details to an overlay, optionally under a folder.
+#[allow(clippy::too_many_arguments)]
+pub fn add_overlay_with_commit_details(
+    base: &str,
+    overlay: &str,
+    paths: &[PathBuf],
+    folder: Option<&ArchivePath>,
+    options: EncodingOptions,
+    progress: Option<&dyn Progress>,
+    input_options: AddInputOptions,
+    filters: &FilterSet,
+    encryption: Option<(&[u8], ContentAead, EncryptionScope)>,
+    passwords: &PasswordSet,
+    details: super::CommitDetails<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    add_with_base(
+        overlay,
+        paths,
+        options,
+        progress,
+        input_options,
+        filters,
+        encryption,
+        passwords,
+        Some(base),
+        folder,
+        details,
+    )
+}
+
 /// Adds entries to an overlay, validating the resulting state against its base archive.
 #[allow(clippy::too_many_arguments)]
 pub fn add_overlay_with_encoding_progress_and_filters_and_encryption(

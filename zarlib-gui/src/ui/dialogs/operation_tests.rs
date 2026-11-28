@@ -550,15 +550,18 @@ fn new_archive_tabs_switch_and_preserve_values_and_validation() {
     app.operation.verbose = true;
     app.operation.save_user = true;
     app.operation.include_files = "*.rs".into();
+    app.operation.commit_name = "release_1".into();
+    app.operation.commit_description = "Notes".into();
     app.operation.password_is_set = true;
     app.operation.password = "secret".into();
     app.operation.password_confirm = "different".into();
 
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 700.0));
     for (index, expected) in [
-        (1, NewArchiveTab::Advanced),
-        (2, NewArchiveTab::Encryption),
-        (3, NewArchiveTab::Filters),
+        (1, NewArchiveTab::Metadata),
+        (2, NewArchiveTab::Advanced),
+        (3, NewArchiveTab::Encryption),
+        (4, NewArchiveTab::Filters),
         (0, NewArchiveTab::General),
     ] {
         let mut position = egui::Pos2::ZERO;
@@ -599,6 +602,8 @@ fn new_archive_tabs_switch_and_preserve_values_and_validation() {
         assert!(app.operation.verbose);
         assert!(app.operation.save_user);
         assert_eq!(app.operation.include_files, "*.rs");
+        assert_eq!(app.operation.commit_name, "release_1");
+        assert_eq!(app.operation.commit_description, "Notes");
         assert_eq!(app.operation.password, "secret");
         assert!(!action_enabled(&mut app, OperationKind::NewArchive));
     }
@@ -609,6 +614,125 @@ fn new_archive_tabs_switch_and_preserve_values_and_validation() {
 }
 
 #[test]
+fn new_archive_metadata_limits_paste_and_validates_name() {
+    let context = egui::Context::default();
+    let mut app = ZargApp {
+        operation: form(OperationKind::NewArchive, ""),
+        ..Default::default()
+    };
+    app.operation.new_archive_tab = NewArchiveTab::Metadata;
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0));
+
+    for (field, pasted) in [
+        ("new-archive-commit-name", "a".repeat(80)),
+        ("new-archive-commit-description", "é".repeat(1100)),
+    ] {
+        context
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.render_new_archive_tab_contents(ui);
+                    ui.memory_mut(|memory| memory.request_focus(egui::Id::unique(field)));
+                },
+            )
+            .drop_without_applying_deltas();
+        context
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::Paste(pasted.clone())],
+                    ..Default::default()
+                },
+                |ui| app.render_new_archive_tab_contents(ui),
+            )
+            .drop_without_applying_deltas();
+        context
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::Text("x".into())],
+                    ..Default::default()
+                },
+                |ui| app.render_new_archive_tab_contents(ui),
+            )
+            .drop_without_applying_deltas();
+    }
+
+    assert_eq!(app.operation.commit_name, "a".repeat(64));
+    assert_eq!(app.operation.commit_description, "é".repeat(1024));
+    assert!(action_enabled(&mut app, OperationKind::NewArchive));
+    app.operation.commit_name = "not valid".into();
+    assert!(!action_enabled(&mut app, OperationKind::NewArchive));
+    app.operation.commit_name.clear();
+    assert!(action_enabled(&mut app, OperationKind::NewArchive));
+}
+
+#[test]
+fn new_archive_metadata_counters_and_editor_fill_available_space() {
+    fn collect_text(shape: &egui::Shape, texts: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => texts.push(text.galley.job.text.clone()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_text(shape, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for (dark, scale, size) in [
+        (false, 1.0, [500.0, 300.0]),
+        (true, 2.0, [1000.0, 600.0]),
+        (false, 1.25, [700.0, 500.0]),
+    ] {
+        let context = egui::Context::default();
+        context.set_visuals(if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+        context.set_zoom_factor(scale);
+        let mut app = ZargApp {
+            operation: form(OperationKind::NewArchive, ""),
+            ..Default::default()
+        };
+        app.operation.new_archive_tab = NewArchiveTab::Metadata;
+        app.operation.commit_name = "backup".into();
+        app.operation.commit_description = "é".repeat(12);
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(size[0], size[1]),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let available = ui.available_rect_before_wrap();
+                app.render_new_archive_tab_contents(ui);
+                let editor = ui
+                    .ctx()
+                    .read_response(egui::Id::unique("new-archive-commit-description"))
+                    .unwrap();
+                assert!((editor.rect.right() - available.right()).abs() < 1.0);
+                assert!((editor.rect.bottom() - available.bottom()).abs() < 1.0);
+            },
+        );
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            collect_text(&shape.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        assert!(texts.iter().any(|text| text == "58 remaining"));
+        assert!(texts.iter().any(|text| text == "1012 remaining"));
+    }
+}
+
+#[test]
 fn add_archive_unlock_tab_and_rows_follow_encrypted_commits() {
     let context = egui::Context::default();
     let mut app = ZargApp {
@@ -616,7 +740,7 @@ fn add_archive_unlock_tab_and_rows_follow_encrypted_commits() {
         ..Default::default()
     };
     run_frame(&context, |ui| {
-        assert_eq!(app.render_add_archive_tabs(ui).len(), 5)
+        assert_eq!(app.render_add_archive_tabs(ui).len(), 6)
     });
     app.operation.input_paths.push("input".into());
     app.operation.commit_unlocks = vec![
@@ -653,7 +777,7 @@ fn add_archive_unlock_tab_and_rows_follow_encrypted_commits() {
                     ..Default::default()
                 },
                 |ui| {
-                    assert_eq!(app.render_add_archive_tabs(ui).len(), 6);
+                    assert_eq!(app.render_add_archive_tabs(ui).len(), 7);
                     let rows = app.render_add_archive_unlock(ui);
                     assert_eq!(rows.len(), 2);
                     checkbox = rows[0].0.rect.center();
@@ -694,6 +818,8 @@ fn add_archive_tabs_switch_and_preserve_values() {
     app.operation.strict = true;
     app.operation.verbose = true;
     app.operation.include_files = "*.rs".into();
+    app.operation.commit_name = "addition".into();
+    app.operation.commit_description = "Added files".into();
     app.operation.commit_unlocks.push(CommitUnlock {
         id: 1u32.to_le_bytes(),
         selected: true,
@@ -748,6 +874,8 @@ fn add_archive_tabs_switch_and_preserve_values() {
         assert!(app.operation.strict);
         assert!(app.operation.verbose);
         assert_eq!(app.operation.include_files, "*.rs");
+        assert_eq!(app.operation.commit_name, "addition");
+        assert_eq!(app.operation.commit_description, "Added files");
         assert_eq!(app.operation.commit_unlocks[0].password, "old");
         assert_eq!(app.operation.password, "new");
         assert!(!action_enabled(&mut app, OperationKind::AddToArchive));
@@ -759,6 +887,8 @@ fn add_archive_tabs_switch_and_preserve_values() {
     app.show_operation_now(OperationKind::AddToArchive);
     assert_eq!(app.operation.add_archive_tab, AddArchiveTab::Files);
     assert_eq!(app.operation.compression_level, "9");
+    assert!(app.operation.commit_name.is_empty());
+    assert!(app.operation.commit_description.is_empty());
     assert!(
         app.operation.metadata
             && app.operation.dates
@@ -766,6 +896,54 @@ fn add_archive_tabs_switch_and_preserve_values() {
             && app.operation.strict
             && app.operation.verbose
     );
+}
+
+#[test]
+fn add_archive_metadata_limits_paste_and_disables_invalid_names() {
+    let context = egui::Context::default();
+    let mut app = ZargApp {
+        operation: form(OperationKind::AddToArchive, "archive.zar"),
+        ..Default::default()
+    };
+    app.operation.input_paths.push("input".into());
+    app.operation.add_archive_tab = AddArchiveTab::Metadata;
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0));
+    for (field, pasted) in [
+        ("new-archive-commit-name", "a".repeat(80)),
+        ("new-archive-commit-description", "é".repeat(1100)),
+    ] {
+        context
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.render_add_archive_tab_contents(ui);
+                    ui.memory_mut(|memory| memory.request_focus(egui::Id::unique(field)));
+                },
+            )
+            .drop_without_applying_deltas();
+        context
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::Paste(pasted.clone())],
+                    ..Default::default()
+                },
+                |ui| app.render_add_archive_tab_contents(ui),
+            )
+            .drop_without_applying_deltas();
+    }
+    assert_eq!(app.operation.commit_name, "a".repeat(64));
+    assert_eq!(app.operation.commit_description, "é".repeat(1024));
+    assert!(action_enabled(&mut app, OperationKind::AddToArchive));
+    app.operation.commit_name = "invalid name".into();
+    assert!(!action_enabled(&mut app, OperationKind::AddToArchive));
+    app.operation.add_archive_tab = AddArchiveTab::Files;
+    assert!(!action_enabled(&mut app, OperationKind::AddToArchive));
+    app.operation.commit_name.clear();
+    assert!(action_enabled(&mut app, OperationKind::AddToArchive));
 }
 
 #[test]
