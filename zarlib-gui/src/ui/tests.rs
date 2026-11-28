@@ -4052,6 +4052,22 @@ fn save_cleans_rewrite_state_and_next_rewrite_is_staged() {
 }
 
 #[test]
+fn commit_names_are_indexed_by_commit_id_and_omit_unnamed_commits() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("named.txt");
+    let archive = directory.path().join("archive.zar");
+    std::fs::write(&input, b"commit name").unwrap();
+    operations::create_archive(archive.to_str().unwrap(), &[input]).unwrap();
+
+    let mut commits = operations::info_archive(archive.to_str().unwrap(), false).unwrap();
+    assert!(commit_names(&commits).is_empty());
+
+    commits[0].name = Some("release_1".to_owned());
+    let id = format!("{:08x}", u32::from_le_bytes(commits[0].id));
+    assert_eq!(commit_names(&commits).get(&id).unwrap(), "release_1");
+}
+
+#[test]
 fn commit_selector_tracks_history_and_archive_changes() {
     let directory = tempfile::tempdir().unwrap();
     let first = directory.path().join("first.txt");
@@ -4070,11 +4086,13 @@ fn commit_selector_tracks_history_and_archive_changes() {
     assert_eq!(app.selected_commit, first_id);
     app.show_operation(OperationKind::AddToArchive);
     app.operation.input_paths.push(second);
+    app.operation.commit_name = "release_1".to_owned();
     click_add_archive_action(&mut app);
     wait_for_worker(&mut app);
     let second_id = app.commit_ids.last().unwrap().clone();
     assert_ne!(second_id, first_id);
     assert_eq!(app.selected_commit, second_id);
+    assert_eq!(app.commit_names.get(&second_id).unwrap(), "release_1");
 
     app.select_commit(first_id.clone());
     wait_for_worker(&mut app);

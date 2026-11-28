@@ -554,8 +554,12 @@ impl ZargApp {
                 Self::render_combo_row(ui, "Action:", |ui| {
                     egui::ComboBox::from_id_salt("change-commits-action")
                         .selected_text(
-                            ["Encrypt", "Decrypt", "Change encryption"]
-                                [self.operation.transform_action.min(2)],
+                            [
+                                "Encrypt",
+                                "Decrypt",
+                                "Change encryption",
+                                "Change Name / Description",
+                            ][self.operation.transform_action.min(3)],
                         )
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.operation.transform_action, 0, "Encrypt");
@@ -565,168 +569,183 @@ impl ZargApp {
                                 2,
                                 "Change encryption",
                             );
+                            ui.selectable_value(
+                                &mut self.operation.transform_action,
+                                3,
+                                "Change Name / Description",
+                            );
                         });
                 });
                 ui.separator();
-                ui.label("Transform encryption for the selected inclusive commit range.");
-                Self::render_combo_row(ui, "From commit:", |ui| {
-                    render_commit_indicator(
-                        ui,
-                        &self.icons,
-                        &self.operation.from_id,
-                        &self.operation.encrypted_commit_ids,
-                        &self.operation.archive_passwords,
-                    );
-                    egui::ComboBox::from_id_salt("change-commits-from")
-                        .selected_text(&self.operation.from_id)
-                        .show_ui(ui, |ui| {
-                            for id in &self.operation.commit_ids {
-                                let response = commit_selectable_option(
-                                    ui,
-                                    &self.icons,
-                                    id,
-                                    id,
-                                    self.operation.from_id == *id,
-                                    &self.operation.encrypted_commit_ids,
-                                    &self.operation.archive_passwords,
-                                );
-                                if response.clicked() {
-                                    self.operation.from_id.clone_from(id);
-                                }
-                            }
-                        });
-                });
-                Self::render_combo_row(ui, "To commit:", |ui| {
-                    render_commit_indicator(
-                        ui,
-                        &self.icons,
-                        &self.operation.to_id,
-                        &self.operation.encrypted_commit_ids,
-                        &self.operation.archive_passwords,
-                    );
-                    egui::ComboBox::from_id_salt("change-commits-to")
-                        .selected_text(&self.operation.to_id)
-                        .show_ui(ui, |ui| {
-                            let start = self
-                                .operation
-                                .commit_ids
-                                .iter()
-                                .position(|id| id == &self.operation.from_id)
-                                .unwrap_or(0);
-                            for id in self.operation.commit_ids.iter().skip(start) {
-                                let response = commit_selectable_option(
-                                    ui,
-                                    &self.icons,
-                                    id,
-                                    id,
-                                    self.operation.to_id == *id,
-                                    &self.operation.encrypted_commit_ids,
-                                    &self.operation.archive_passwords,
-                                );
-                                if response.clicked() {
-                                    self.operation.to_id.clone_from(id);
-                                }
-                            }
-                        });
-                });
-                ui.label(if self.operation.transform_action == 0 {
-                    "Existing password (required only for encrypted commits in range):"
+                if self.operation.transform_action == 3 {
+                    self.render_commit_details_fields(ui);
                 } else {
-                    "Current password (used to unlock selected encrypted commits):"
-                });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.operation.existing_password)
-                        .password(!self.operation.show_password)
-                        .hint_text("Current password"),
-                );
-                if self.operation.transform_action != 1 {
-                    ui.separator();
-                    ui.label("New encryption:");
-                    Self::render_combo_row(ui, "Encryption method:", |ui| {
-                        egui::ComboBox::from_id_salt("change-commits-method")
-                            .selected_text(
-                                ["AES-256-GCM", "ChaCha20-Poly1305"][self.operation.aead.min(1)],
-                            )
+                    ui.label("Transform encryption for the selected inclusive commit range.");
+                    Self::render_combo_row(ui, "From commit:", |ui| {
+                        render_commit_indicator(
+                            ui,
+                            &self.icons,
+                            &self.operation.from_id,
+                            &self.operation.encrypted_commit_ids,
+                            &self.operation.archive_passwords,
+                        );
+                        egui::ComboBox::from_id_salt("change-commits-from")
+                            .selected_text(&self.operation.from_id)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.operation.aead, 0, "AES-256-GCM");
-                                ui.selectable_value(
-                                    &mut self.operation.aead,
-                                    1,
-                                    "ChaCha20-Poly1305",
-                                );
+                                for id in &self.operation.commit_ids {
+                                    let response = commit_selectable_option(
+                                        ui,
+                                        &self.icons,
+                                        id,
+                                        id,
+                                        self.operation.from_id == *id,
+                                        &self.operation.encrypted_commit_ids,
+                                        &self.operation.archive_passwords,
+                                    );
+                                    if response.clicked() {
+                                        self.operation.from_id.clone_from(id);
+                                    }
+                                }
                             });
                     });
-                    Self::render_combo_row(ui, "Encryption scope:", |ui| {
-                        egui::ComboBox::from_id_salt("change-commits-scope")
-                            .selected_text(
-                                ["Header and data", "Data only", "Header only"]
-                                    [self.operation.encryption_scope.min(2)],
-                            )
+                    Self::render_combo_row(ui, "To commit:", |ui| {
+                        render_commit_indicator(
+                            ui,
+                            &self.icons,
+                            &self.operation.to_id,
+                            &self.operation.encrypted_commit_ids,
+                            &self.operation.archive_passwords,
+                        );
+                        egui::ComboBox::from_id_salt("change-commits-to")
+                            .selected_text(&self.operation.to_id)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.operation.encryption_scope,
-                                    0,
-                                    "Header and data",
-                                );
-                                ui.selectable_value(
-                                    &mut self.operation.encryption_scope,
-                                    1,
-                                    "Data only",
-                                );
-                                ui.selectable_value(
-                                    &mut self.operation.encryption_scope,
-                                    2,
-                                    "Header only",
-                                );
+                                let start = self
+                                    .operation
+                                    .commit_ids
+                                    .iter()
+                                    .position(|id| id == &self.operation.from_id)
+                                    .unwrap_or(0);
+                                for id in self.operation.commit_ids.iter().skip(start) {
+                                    let response = commit_selectable_option(
+                                        ui,
+                                        &self.icons,
+                                        id,
+                                        id,
+                                        self.operation.to_id == *id,
+                                        &self.operation.encrypted_commit_ids,
+                                        &self.operation.archive_passwords,
+                                    );
+                                    if response.clicked() {
+                                        self.operation.to_id.clone_from(id);
+                                    }
+                                }
                             });
                     });
+                    ui.label(if self.operation.transform_action == 0 {
+                        "Existing password (required only for encrypted commits in range):"
+                    } else {
+                        "Current password (used to unlock selected encrypted commits):"
+                    });
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.operation.password)
+                        egui::TextEdit::singleline(&mut self.operation.existing_password)
                             .password(!self.operation.show_password)
-                            .hint_text("New password"),
+                            .hint_text("Current password"),
                     );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.operation.password_confirm)
-                            .password(!self.operation.show_password)
-                            .hint_text("Confirm new password"),
-                    );
-                    ui.checkbox(&mut self.operation.show_password, "Show passwords");
-                    if !self.operation.password.is_empty() {
-                        let missing = password_requirements(&self.operation.password);
-                        if !missing.is_empty() {
-                            ui.colored_label(
-                                egui::Color32::YELLOW,
-                                format!("For stronger security, consider: {}", missing.join(", ")),
-                            );
+                    if self.operation.transform_action != 1 {
+                        ui.separator();
+                        ui.label("New encryption:");
+                        Self::render_combo_row(ui, "Encryption method:", |ui| {
+                            egui::ComboBox::from_id_salt("change-commits-method")
+                                .selected_text(
+                                    ["AES-256-GCM", "ChaCha20-Poly1305"]
+                                        [self.operation.aead.min(1)],
+                                )
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.operation.aead, 0, "AES-256-GCM");
+                                    ui.selectable_value(
+                                        &mut self.operation.aead,
+                                        1,
+                                        "ChaCha20-Poly1305",
+                                    );
+                                });
+                        });
+                        Self::render_combo_row(ui, "Encryption scope:", |ui| {
+                            egui::ComboBox::from_id_salt("change-commits-scope")
+                                .selected_text(
+                                    ["Header and data", "Data only", "Header only"]
+                                        [self.operation.encryption_scope.min(2)],
+                                )
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.operation.encryption_scope,
+                                        0,
+                                        "Header and data",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.operation.encryption_scope,
+                                        1,
+                                        "Data only",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.operation.encryption_scope,
+                                        2,
+                                        "Header only",
+                                    );
+                                });
+                        });
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.operation.password)
+                                .password(!self.operation.show_password)
+                                .hint_text("New password"),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.operation.password_confirm)
+                                .password(!self.operation.show_password)
+                                .hint_text("Confirm new password"),
+                        );
+                        ui.checkbox(&mut self.operation.show_password, "Show passwords");
+                        if !self.operation.password.is_empty() {
+                            let missing = password_requirements(&self.operation.password);
+                            if !missing.is_empty() {
+                                ui.colored_label(
+                                    egui::Color32::YELLOW,
+                                    format!(
+                                        "For stronger security, consider: {}",
+                                        missing.join(", ")
+                                    ),
+                                );
+                            }
                         }
                     }
-                }
-                ui.checkbox(
-                    &mut self.operation.transform_strict,
-                    "Fail if a selected encrypted commit lacks its password",
-                );
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("Write to");
-                    ui.allocate_ui_with_layout(
-                        ui.available_size(),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if icon_button(ui, &self.icons, UiIcon::Browse, "Browse...", true)
-                                .clicked()
-                                && let Some(path) = rfd::FileDialog::new().save_file()
-                            {
-                                self.operation.transform_output =
-                                    path.to_string_lossy().into_owned();
-                            }
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.operation.transform_output)
+                    ui.checkbox(
+                        &mut self.operation.transform_strict,
+                        "Fail if a selected encrypted commit lacks its password",
+                    );
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Write to");
+                        ui.allocate_ui_with_layout(
+                            ui.available_size(),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if icon_button(ui, &self.icons, UiIcon::Browse, "Browse...", true)
+                                    .clicked()
+                                    && let Some(path) = rfd::FileDialog::new().save_file()
+                                {
+                                    self.operation.transform_output =
+                                        path.to_string_lossy().into_owned();
+                                }
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.operation.transform_output,
+                                    )
                                     .desired_width(ui.available_width())
                                     .hint_text("Optional; empty replaces the current archive"),
-                            );
-                        },
-                    );
-                });
+                                );
+                            },
+                        );
+                    });
+                }
             }
             OperationKind::JoinCommits => {
                 Self::render_combo_row(ui, "From commit", |ui| {
@@ -1451,6 +1470,99 @@ impl ZargApp {
         });
     }
 
+    fn render_commit_details_fields(&mut self, ui: &mut egui::Ui) {
+        let mut selected = self.operation.details_commit_id.clone();
+        ui.horizontal(|ui| {
+            ui.label("Commit:");
+            render_commit_indicator(
+                ui,
+                &self.icons,
+                &selected,
+                &self.operation.encrypted_commit_ids,
+                &self.operation.archive_passwords,
+            );
+            egui::ComboBox::from_id_salt("change-commit-details-id")
+                .selected_text(if selected.is_empty() {
+                    "Select commit"
+                } else {
+                    &selected
+                })
+                .show_ui(ui, |ui| {
+                    for id in &self.operation.commit_ids {
+                        let response = commit_selectable_option(
+                            ui,
+                            &self.icons,
+                            id,
+                            id,
+                            selected == *id,
+                            &self.operation.encrypted_commit_ids,
+                            &self.operation.archive_passwords,
+                        );
+                        if response.clicked() {
+                            selected.clone_from(id);
+                        }
+                    }
+                });
+        });
+        if selected != self.operation.details_commit_id {
+            self.operation.details_commit_id.clone_from(&selected);
+            let (name, description) = self
+                .operation
+                .commit_details
+                .get(&selected)
+                .cloned()
+                .unwrap_or_default();
+            self.operation.commit_name = name.unwrap_or_default();
+            self.operation.commit_description = description.unwrap_or_default();
+        }
+
+        let selected_id = self.operation.details_commit_id.clone();
+        let locked = self.operation.encrypted_commit_ids.contains(&selected_id)
+            && commit_id_bytes(&selected_id)
+                .is_none_or(|id| !self.operation.archive_passwords.contains_key(&id));
+        if selected_id.is_empty() {
+            ui.weak("Select a commit to edit its details.");
+        } else if locked {
+            ui.weak("Unlock this commit to view or edit its name and description.");
+        } else {
+            let (name, description) = self
+                .operation
+                .commit_details
+                .get(&selected_id)
+                .cloned()
+                .unwrap_or_default();
+            ui.label(format!("Name: {}", name.as_deref().unwrap_or("Not set")));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.operation.commit_name)
+                    .hint_text("Empty removes the name"),
+            );
+            ui.label(format!(
+                "Description: {}",
+                description.as_deref().unwrap_or("Not set")
+            ));
+            ui.add(
+                egui::TextEdit::multiline(&mut self.operation.commit_description)
+                    .desired_rows(3)
+                    .hint_text("Empty removes the description"),
+            );
+            if !self.operation.valid_commit_name() {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Name must be 1-64 ASCII letters, digits, underscores, or periods.",
+                );
+            }
+            if !self.operation.valid_commit_description() {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Description cannot exceed 1024 characters.",
+                );
+            }
+            if !self.operation.has_commit_details_changes() {
+                ui.weak("No changes to apply.");
+            }
+        }
+    }
+
     fn render_compression_options(&mut self, ui: &mut egui::Ui) {
         Self::render_combo_row(
             ui,
@@ -1703,6 +1815,16 @@ impl ZargApp {
                     &self.operation.to_id,
                 )
                 .is_some(),
+                OperationKind::ChangeCommits if self.operation.transform_action == 3 => {
+                    PathBuf::from(self.operation.archive.trim()).is_file()
+                        && self
+                            .operation
+                            .commit_ids
+                            .contains(&self.operation.details_commit_id)
+                        && self.operation.valid_commit_name()
+                        && self.operation.valid_commit_description()
+                        && self.operation.has_commit_details_changes()
+                }
                 OperationKind::ChangeCommits => {
                     PathBuf::from(self.operation.archive.trim()).is_file()
                         && commit_range_is_valid(

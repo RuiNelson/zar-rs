@@ -142,13 +142,14 @@ fn all_operation_dialogs_render_with_representative_state() {
 }
 
 #[test]
-fn fields_cover_encryption_and_commit_range_states() {
+fn fields_cover_encryption_commit_range_and_details_states() {
     let context = egui::Context::default();
     let mut app = ZargApp::default();
-    for action in 0..=2 {
+    for action in 0..=3 {
         app.operation = form(OperationKind::ChangeCommits, "archive.zar");
         app.operation.transform_action = action;
         app.operation.password = "weak".into();
+        app.operation.details_commit_id = "first".into();
         run_frame(&context, |ui| {
             app.render_operation_fields(ui, OperationKind::ChangeCommits);
         });
@@ -1134,6 +1135,15 @@ fn action_buttons_validate_inputs_and_passwords() {
     assert!(!action_enabled(&mut app, OperationKind::JoinCommits));
     app.operation = form(OperationKind::ChangeCommits, archive);
     assert!(!action_enabled(&mut app, OperationKind::ChangeCommits));
+    app.operation.transform_action = 3;
+    app.operation.details_commit_id = "first".into();
+    app.operation.commit_details = BTreeMap::from([("first".into(), (None, None))]);
+    assert!(!action_enabled(&mut app, OperationKind::ChangeCommits));
+    app.operation.commit_name = "release_1".into();
+    assert!(action_enabled(&mut app, OperationKind::ChangeCommits));
+    app.operation.commit_name = "not valid".into();
+    assert!(!action_enabled(&mut app, OperationKind::ChangeCommits));
+    app.operation.transform_action = 0;
     app.operation.password = "secret".into();
     app.operation.password_confirm = "secret".into();
     assert!(action_enabled(&mut app, OperationKind::ChangeCommits));
@@ -1162,6 +1172,52 @@ fn action_buttons_validate_inputs_and_passwords() {
                 .is_none()
         );
     });
+}
+
+#[test]
+fn commit_details_worker_updates_selected_commit_without_changing_its_id_or_contents() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("contents.txt");
+    let archive = directory.path().join("archive.zar");
+    std::fs::write(&input, b"unchanged file contents").unwrap();
+    operations::create_archive(archive.to_str().unwrap(), &[input]).unwrap();
+    let before = operations::info_archive(archive.to_str().unwrap(), false).unwrap();
+    let commit_id = format!("{:08x}", u32::from_le_bytes(before[0].id));
+
+    let mut edit = form(OperationKind::ChangeCommits, archive.to_str().unwrap());
+    edit.transform_action = 3;
+    edit.commit_ids = vec![commit_id.clone()];
+    edit.details_commit_id = commit_id.clone();
+    edit.commit_details = commit_details(&before);
+    edit.commit_name = "release_1".into();
+    edit.commit_description = "Metadata only".into();
+    let (events, _event_rx) = mpsc::channel();
+    let (_answers, answer_rx) = mpsc::channel();
+    let progress = UiProgress {
+        events: events.clone(),
+        answers: Arc::new(Mutex::new(answer_rx)),
+        cancellation: None,
+        limit_status_updates: false,
+        last_status_update: Mutex::new(None),
+    };
+    let job = build_job(
+        OperationKind::ChangeCommits,
+        edit,
+        events,
+        progress,
+        None,
+        ExtractionChecksum::Always,
+    )
+    .unwrap();
+    job().unwrap();
+
+    let after = operations::info_archive(archive.to_str().unwrap(), false).unwrap();
+    assert_eq!(after[0].id, before[0].id);
+    assert_eq!(after[0].name.as_deref(), Some("release_1"));
+    assert_eq!(after[0].description.as_deref(), Some("Metadata only"));
+    let contents = operations::list_archive(archive.to_str().unwrap(), None, None).unwrap();
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents.iter().next().unwrap().0.as_str(), "contents.txt");
 }
 
 #[test]
