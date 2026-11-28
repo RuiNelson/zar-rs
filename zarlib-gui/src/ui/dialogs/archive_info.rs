@@ -540,6 +540,12 @@ fn render_commit_info(
             if show_contents && let Some(user) = &commit.user {
                 info_row(ui, "User", user);
             }
+            if show_contents && let Some(name) = &commit.name {
+                info_row(ui, "Name", name);
+            }
+            if show_contents && let Some(description) = &commit.description {
+                info_row(ui, "Description", description);
+            }
             info_row(ui, "Header", display_size(u64::from(commit.header_size)));
             info_row(ui, "Data", display_size(commit.data_size));
             if show_contents {
@@ -882,6 +888,56 @@ mod tests {
                 .commit
                 .details
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn commit_name_and_description_are_shown_in_archive_info() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("details.txt");
+        let archive = directory.path().join("archive.zar");
+        std::fs::write(&input, b"commit details").unwrap();
+        operations::create_archive(archive.to_str().unwrap(), &[input]).unwrap();
+        let archive_path = archive.to_string_lossy().into_owned();
+        let commit_id = operations::info_archive_with_blocks(&archive_path, true).unwrap()[0]
+            .commit
+            .id;
+        operations::update_commit_details(
+            &archive_path,
+            &format!("{:08x}", u32::from_le_bytes(commit_id)),
+            operations::CommitDetailsUpdate {
+                name: operations::CommitField::Set("Release_backup"),
+                description: operations::CommitField::Set(
+                    "Snapshot before the application upgrade.",
+                ),
+            },
+            &operations::PasswordSet::default(),
+        )
+        .unwrap();
+        let commits = operations::info_archive_with_blocks(&archive_path, true).unwrap();
+        let context = egui::Context::default();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| render_commit_info(ui, 0, &commits[0], true),
+        );
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            collect_text(&shape.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        assert!(texts.iter().any(|text| text == "Name"));
+        assert!(texts.iter().any(|text| text == "Release_backup"));
+        assert!(texts.iter().any(|text| text == "Description"));
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Snapshot before the application upgrade.")
         );
     }
 
