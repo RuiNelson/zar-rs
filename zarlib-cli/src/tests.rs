@@ -2196,8 +2196,8 @@ fn cli_policy_size_and_compression_parsers_cover_valid_and_invalid_values() {
     assert_eq!(display_size_delta(1024), "+1.00 KiB");
     assert_eq!(display_size_delta(-2), "-2 B");
     assert!(display_size_delta(i128::MIN).starts_with('-'));
-    assert!(prompt_password_set(false, &["invalid".to_owned()]).is_err());
-    assert!(prompt_password_set(false, &["00000001".to_owned(), "00000001".to_owned()]).is_err());
+    assert!(parse_password_commit_ids(&["invalid".to_owned()]).is_err());
+    assert!(parse_password_commit_ids(&["00000001".to_owned(), "00000001".to_owned()]).is_err());
 }
 
 #[test]

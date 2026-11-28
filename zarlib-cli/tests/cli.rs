@@ -375,7 +375,7 @@ fn cli_interactively_encrypts_and_decrypts_a_commit() {
             OsStr::new("--password-for"),
             id,
         ],
-        &[(&commit_prompt, "test password")],
+        &[],
     );
     assert!(!duplicate.status.success(), "{duplicate:?}");
     assert!(String::from_utf8_lossy(&duplicate.stderr).contains("specified more than once"));

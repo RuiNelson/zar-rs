@@ -92,21 +92,35 @@ fn prompt_password_set(
     default_prompt: bool,
     commit_ids: &[String],
 ) -> Result<PasswordSet, Box<dyn std::error::Error>> {
+    let commit_ids = parse_password_commit_ids(commit_ids)?;
     let default = default_prompt
         .then(|| prompt_password("Default archive password: "))
         .transpose()?
         .map(String::into_bytes);
     let mut passwords = PasswordSet::new(default);
-    let mut seen = std::collections::BTreeSet::new();
-    for value in commit_ids {
-        let id = parse_commit_id(value)?;
-        if !seen.insert(id) {
-            return Err(format!("password for commit {value} was specified more than once").into());
-        }
+    for (id, value) in commit_ids {
         let password = prompt_password(&format!("Password for commit {value}: "))?;
         passwords.insert_for_commit(id, password.into_bytes());
     }
     Ok(passwords)
+}
+
+fn parse_password_commit_ids(
+    commit_ids: &[String],
+) -> Result<Vec<([u8; 4], &str)>, Box<dyn std::error::Error>> {
+    let mut seen = std::collections::BTreeSet::new();
+    commit_ids
+        .iter()
+        .map(|value| {
+            let id = parse_commit_id(value)?;
+            if !seen.insert(id) {
+                return Err(
+                    format!("password for commit {value} was specified more than once").into(),
+                );
+            }
+            Ok((id, value.as_str()))
+        })
+        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()
 }
 
 struct ReplacedFile {
