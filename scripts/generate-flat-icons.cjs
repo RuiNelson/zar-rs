@@ -52,8 +52,11 @@ const mix = (color, target, amount) => {
     Math.round(channel + (target - channel) * amount).toString(16).padStart(2, '0')).join('')}`;
 };
 function crystalArtwork(artwork) {
+  const highContrast = artwork
+    .replace(/#64809f/gi, '#334155')
+    .replace(/#c6d6ef/gi, '#a7bddb');
   const gradients = new Map();
-  const shaded = artwork.replace(/fill="(#[0-9a-f]{6})"/gi, (fill, color) => {
+  const shaded = highContrast.replace(/fill="(#[0-9a-f]{6})"/gi, (fill, color) => {
     if (color.toLowerCase() === '#ffffff') return fill;
     if (!gradients.has(color)) gradients.set(color, `color${gradients.size}`);
     return `fill="url(#${gradients.get(color)})"`;
@@ -75,8 +78,8 @@ function crystalArtwork(artwork) {
       <feComposite in="light" in2="SourceAlpha" operator="in" result="shine"/>
       <feBlend in="SourceGraphic" in2="shine" mode="screen"/>
     </filter>
-    <mask id="shape" style="mask-type:alpha">${artwork}</mask>
-  </defs><g filter="url(#bevel)">${shaded}</g>
+    <mask id="shape" style="mask-type:alpha">${highContrast}</mask>
+  </defs><g stroke="#142033" stroke-width=".9" stroke-opacity=".75" stroke-linejoin="round" paint-order="stroke fill"><g filter="url(#bevel)">${shaded}</g></g>
   <rect width="24" height="24" fill="url(#gloss)" mask="url(#shape)"/>`;
 }
 const glyphs = {
@@ -86,6 +89,7 @@ const glyphs = {
   'archive-insert': box + badge(plus, green),
   'archive-remove': box + badge(minus, red),
   'archive-test': box + badge(check, green),
+  'commit-diff': `<circle cx="6.5" cy="8" r="5" fill="${green}" stroke="${white}" stroke-width="1"/><path d="M6.5 5.4v5.2m-2.6-2.6h5.2" fill="none" stroke="${white}" stroke-width="1.2" stroke-linecap="round"/><circle cx="17.5" cy="8" r="5" fill="${red}" stroke="${white}" stroke-width="1"/><path d="M15 8h5" fill="none" stroke="${white}" stroke-width="1.2" stroke-linecap="round"/><circle cx="12" cy="18" r="5" fill="${amber}" stroke="${white}" stroke-width="1"/><path d="m12 14.7.9 2.1 2.3.2-1.8 1.5.6 2.2-2-1.2-2 1.2.6-2.2-1.8-1.5 2.3-.2z" fill="${white}"/>`,
   benchmark: `<path d="M4 19a8 8 0 1 1 16 0" fill="${pale}"/>${strokes('M4 19a8 8 0 1 1 16 0M12 17l4-5M8 16h0M12 11h0M17 16h0', blue, 2)}`,
   'change-commits': `${strokes('M7 4v16M7 8h7l3-3M7 16h7l3 3', blue)}<g fill="${cyan}"><circle cx="7" cy="4" r="2"/><circle cx="7" cy="20" r="2"/><circle cx="17" cy="5" r="2"/><circle cx="17" cy="19" r="2"/></g>`,
   configure: `${circle(pale, '')}${strokes('M5 7h14M5 12h14M5 17h14', ink, 2)}<g fill="${blue}"><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="17" r="2"/></g>`,

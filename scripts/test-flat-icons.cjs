@@ -37,6 +37,45 @@ test('lock and unlock icons have distinct shackles at button size', async () => 
   }
 });
 
+test('Crystal document icons have a dark silhouette edge for contrast', async () => {
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
+  try {
+    const page = await browser.newPage();
+    const imageBytes = await fs.readFile(path.join(root, 'crystal/actions/document-new.png'));
+    const darkEdgePixels = await page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const { data: pixels, width, height } = context.getImageData(
+        0, 0, image.width, image.height,
+      );
+      let count = 0;
+      for (let y = 1; y < height - 1; y++) {
+        for (let x = 1; x < width - 1; x++) {
+          const index = (y * width + x) * 4;
+          const dark = pixels[index] < 45 && pixels[index + 1] < 55 &&
+            pixels[index + 2] < 75 && pixels[index + 3] > 80;
+          if (!dark) continue;
+          const neighbors = [index - 4, index + 4, index - width * 4, index + width * 4];
+          if (neighbors.some((neighbor) => pixels[neighbor + 3] < 20)) count++;
+        }
+      }
+      return count;
+    }, imageBytes.toString('base64'));
+    assert.ok(darkEdgePixels >= 10, `expected a dark Crystal silhouette edge, got ${darkEdgePixels} pixels`);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('icon themes match names and sizes but have distinct visible artwork', async () => {
   const browser = await chromium.launch({
     headless: true,

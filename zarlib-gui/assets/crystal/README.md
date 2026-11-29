@@ -1,7 +1,9 @@
 # Crystal icons
 
 These are original project icons, generated from the same vector designs as
-the Flat theme with gradients, bevels and a glossy finish. They are licensed
+the Flat theme with gradients, bevels, a glossy finish, and a dark silhouette
+edge that improves visibility on both light and dark backgrounds. Muted details
+use stronger contrast than the Flat artwork. They are licensed
 under MIT OR Apache-2.0, like the rest of the project. They do not use the
 former KDE Crystal artwork.
 
