@@ -851,6 +851,31 @@ fn verbose_info_renders_block_details() {
 }
 
 #[test]
+fn info_commit_description_truncates_by_verbosity() {
+    let description = "first\nsecond\nthird\nfourth\nfifth";
+    assert_eq!(
+        render_commit_description(description, 0),
+        "  description: first...\n"
+    );
+    assert_eq!(
+        render_commit_description(description, 1),
+        "  description: first\n               second\n               third\n               fourth...\n"
+    );
+    assert_eq!(
+        render_commit_description("first\nsecond\nthird\nfourth", 1),
+        "  description: first\n               second\n               third\n               fourth\n"
+    );
+    assert_eq!(
+        render_commit_description(description, 2),
+        "  description: first\n               second\n               third\n               fourth\n               fifth\n"
+    );
+    assert_eq!(
+        render_commit_description("single line", 0),
+        "  description: single line\n"
+    );
+}
+
+#[test]
 fn info_summary_reports_encryption_scopes_and_unavailable_details() {
     let mut commit = CommitInfo {
         id: [1, 0, 0, 0],
@@ -902,7 +927,7 @@ fn info_summary_reports_encryption_scopes_and_unavailable_details() {
         assert!(output.contains(&format!("encryption={scope} algorithm={name}")));
         assert!(output.contains("uncompressed=unavailable (encrypted header) ratio=n/a"));
     }
-    assert_eq!(render_commit_metadata(&commit), "  user: alice\n");
+    assert_eq!(render_commit_metadata(&commit, 0), "  user: alice\n");
     let block = BlockInfo {
         index: 7,
         compressed_size: 4,

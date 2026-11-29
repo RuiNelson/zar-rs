@@ -734,7 +734,31 @@ fn format_commit_summary(commit: &CommitInfo) -> String {
     )
 }
 
-fn render_commit_metadata(commit: &CommitInfo) -> String {
+fn render_commit_description(description: &str, verbosity: u8) -> String {
+    let max_lines = match verbosity {
+        0 => 1,
+        1 => 4,
+        _ => usize::MAX,
+    };
+    let lines = description.split('\n').collect::<Vec<_>>();
+    let mut output = String::new();
+    let rendered_lines = lines.len().min(max_lines);
+    for (index, line) in lines.iter().take(rendered_lines).enumerate() {
+        if index == 0 {
+            output.push_str("  description: ");
+        } else {
+            output.push_str("               ");
+        }
+        output.push_str(line.strip_suffix('\r').unwrap_or(line));
+        if index + 1 == max_lines && lines.len() > max_lines {
+            output.push_str("...");
+        }
+        output.push('\n');
+    }
+    output
+}
+
+fn render_commit_metadata(commit: &CommitInfo, verbosity: u8) -> String {
     let mut output = String::new();
     if let Some(created) = commit.created_unix_millis {
         output.push_str(&format!("  created: {}\n", format_unix_millis(created)));
@@ -746,7 +770,7 @@ fn render_commit_metadata(commit: &CommitInfo) -> String {
         output.push_str(&format!("  name: {name}\n"));
     }
     if let Some(description) = &commit.description {
-        output.push_str(&format!("  description: {description}\n"));
+        output.push_str(&render_commit_description(description, verbosity));
     }
     output
 }
@@ -1726,7 +1750,7 @@ fn execute(cli: Cli) -> Result<u8, Box<dyn std::error::Error>> {
                 for info in &commits {
                     let commit = &info.commit;
                     println!("{}", format_commit_summary(commit));
-                    print!("{}", render_commit_metadata(commit));
+                    print!("{}", render_commit_metadata(commit, verbose));
                     print!("{}", render_header_changes(commit.header_changes.as_ref()));
                     println!(
                         "  cross-commit references: {}",

@@ -788,7 +788,7 @@ pub(crate) enum Command {
             long,
             action = clap::ArgAction::Count,
             conflicts_with = "json",
-            help = "Show per-commit file group statistics; repeat to show all references and block details"
+            help = "Show up to four description lines and per-commit file group statistics; repeat to show full descriptions, all references, and block details"
         )]
         verbose: u8,
         #[arg(

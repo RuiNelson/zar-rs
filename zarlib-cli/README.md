@@ -381,8 +381,10 @@ zarc check --recover backup.zar
   payloads. `--to ID` shows the state after that commit.
 - `info` shows per-commit header content changes, commit IDs, stored sizes,
   creation date/time, optional username, logical uncompressed file sizes, and
-  the ratio of commit size to uncompressed size. Header-encrypted commits show
-  the uncompressed size as unavailable without credentials. `-v` adds
+  the ratio of commit size to uncompressed size. Descriptions show one line by
+  default, up to four lines with `-v`, and the full text with `-vv`; truncated
+  output ends with `...`. Header-encrypted commits show the uncompressed size as
+  unavailable without credentials. `-v` adds
   per-file-group compression and deduplication statistics, plus counts for
   stored symlinks, pipes, and devices; use `list` to see their paths and device
   numbers. `-vv` additionally lists each block's compressed size, compression
