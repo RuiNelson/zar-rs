@@ -1077,6 +1077,51 @@ fn metadata_changes_require_an_edited_pair() {
 }
 
 #[test]
+fn custom_metadata_validates_keys_and_value_length() {
+    assert!(metadata_key_is_valid("key_1.test"));
+    assert!(metadata_key_is_valid(
+        &"a".repeat(CUSTOM_METADATA_KEY_LIMIT)
+    ));
+    assert!(!metadata_key_is_valid(""));
+    assert!(!metadata_key_is_valid("zar.custom"));
+    assert!(!metadata_key_is_valid(
+        &"a".repeat(CUSTOM_METADATA_KEY_LIMIT + 1)
+    ));
+    assert!(!metadata_key_is_valid("non-ascii-é"));
+    assert!(!metadata_key_is_valid("has-hyphen"));
+
+    let mut form = OperationForm::new(OperationKind::CustomMetadata, "archive.zar");
+    form.meta_new.push((
+        "new_key".to_owned(),
+        "x".repeat(CUSTOM_METADATA_VALUE_LIMIT),
+    ));
+    assert!(form.valid_metadata_changes());
+
+    form.meta_new[0].1.push('x');
+    assert!(form.has_invalid_metadata_value());
+    assert!(!form.valid_metadata_changes());
+
+    form.meta_new[0] = ("zar.custom".to_owned(), "valid".to_owned());
+    assert!(form.has_invalid_metadata_key());
+    assert!(!form.valid_metadata_changes());
+}
+
+#[test]
+fn custom_metadata_ignores_unsubmitted_empty_rows_and_removed_values() {
+    let mut form = OperationForm::new(OperationKind::CustomMetadata, "archive.zar");
+    form.meta_new
+        .push((String::new(), "x".repeat(CUSTOM_METADATA_VALUE_LIMIT + 1)));
+    form.meta_items.push((
+        "old_key".to_owned(),
+        "old".to_owned(),
+        "x".repeat(CUSTOM_METADATA_VALUE_LIMIT + 1),
+        true,
+    ));
+
+    assert!(form.valid_metadata_changes());
+}
+
+#[test]
 fn join_requires_to_commit_after_from_commit() {
     let commits = vec!["first".to_owned(), "middle".to_owned(), "last".to_owned()];
     assert!(join_range_is_valid(&commits, "first", "middle"));

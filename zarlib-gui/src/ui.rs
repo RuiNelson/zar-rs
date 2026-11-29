@@ -671,6 +671,9 @@ pub(super) struct OperationForm {
     remove_text: String,
 }
 
+const CUSTOM_METADATA_KEY_LIMIT: usize = 64;
+const CUSTOM_METADATA_VALUE_LIMIT: usize = 1024;
+
 impl OperationForm {
     fn new(kind: OperationKind, archive: &str) -> Self {
         Self {
@@ -716,6 +719,25 @@ impl OperationForm {
             || self.meta_new.iter().any(|(key, _)| !key.trim().is_empty())
     }
 
+    fn has_invalid_metadata_key(&self) -> bool {
+        self.meta_new.iter().any(|(key, _)| {
+            let key = key.trim();
+            !key.is_empty() && !metadata_key_is_valid(key)
+        })
+    }
+
+    fn has_invalid_metadata_value(&self) -> bool {
+        self.meta_items.iter().any(|(_, original, edited, remove)| {
+            !remove && original != edited && edited.chars().count() > CUSTOM_METADATA_VALUE_LIMIT
+        }) || self.meta_new.iter().any(|(key, value)| {
+            !key.trim().is_empty() && value.chars().count() > CUSTOM_METADATA_VALUE_LIMIT
+        })
+    }
+
+    fn valid_metadata_changes(&self) -> bool {
+        !self.has_invalid_metadata_key() && !self.has_invalid_metadata_value()
+    }
+
     fn valid_commit_name(&self) -> bool {
         self.commit_name.len() <= 64
             && self
@@ -750,6 +772,15 @@ impl OperationForm {
         }
         Ok(passwords)
     }
+}
+
+fn metadata_key_is_valid(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with("zar.")
+        && key.len() <= CUSTOM_METADATA_KEY_LIMIT
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -8551,6 +8582,15 @@ fn build_job(
             })
         }
         OperationKind::CustomMetadata => {
+            if form.has_invalid_metadata_key() {
+                return Err(
+                    "Metadata keys must be 1-64 ASCII letters, digits, underscores, or periods, and must not start with \"zar.\"."
+                        .into(),
+                );
+            }
+            if form.has_invalid_metadata_value() {
+                return Err("Metadata values cannot exceed 1024 characters.".into());
+            }
             let remove: Vec<String> = form
                 .meta_items
                 .iter()

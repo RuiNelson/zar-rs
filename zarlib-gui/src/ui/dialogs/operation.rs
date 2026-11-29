@@ -286,7 +286,7 @@ impl ZargApp {
         } else if kind == OperationKind::TestArchive {
             [440.0, 100.0]
         } else if kind == OperationKind::CustomMetadata {
-            [440.0, 190.0]
+            [440.0, 220.0]
         } else if matches!(
             kind,
             OperationKind::JoinCommits | OperationKind::RemoveCommits
@@ -917,7 +917,9 @@ impl ZargApp {
                         let value_width = (total - key_width - remove_width - gap * 2.0).max(40.0);
                         ui.add_enabled(
                             !*remove,
-                            egui::TextEdit::singleline(value).desired_width(value_width),
+                            egui::TextEdit::singleline(value)
+                                .char_limit(CUSTOM_METADATA_VALUE_LIMIT)
+                                .desired_width(value_width),
                         );
                         let label = if *remove { "Undo" } else { "Remove" };
                         if ui
@@ -940,11 +942,13 @@ impl ZargApp {
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(key)
+                                .char_limit(CUSTOM_METADATA_KEY_LIMIT)
                                 .hint_text("key")
                                 .desired_width(key_width),
                         );
                         ui.add(
                             egui::TextEdit::singleline(value)
+                                .char_limit(CUSTOM_METADATA_VALUE_LIMIT)
                                 .hint_text("value")
                                 .desired_width(value_width),
                         );
@@ -962,7 +966,24 @@ impl ZargApp {
                 if ui.button("Add another entry").clicked() {
                     self.operation.meta_new.push(Default::default());
                 }
-                ui.weak("Keys starting with \"zar.\" are reserved. Numbers are stored as numbers.");
+                if self.operation.has_invalid_metadata_key() {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        "Keys must be 1-64 ASCII letters, digits, underscores, or periods, and must not start with \"zar.\".",
+                    );
+                } else {
+                    ui.weak("Keys must be 1-64 ASCII letters, digits, underscores, or periods. Keys starting with \"zar.\" are reserved.");
+                }
+                if self.operation.has_invalid_metadata_value() {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        "Metadata values cannot exceed 1024 characters.",
+                    );
+                } else {
+                    ui.weak(
+                        "Values are limited to 1024 characters. Numbers are stored as numbers.",
+                    );
+                }
             }
             OperationKind::TestArchive => {
                 ui.checkbox(&mut self.operation.recover, "Recover past damaged framing");
@@ -1826,6 +1847,7 @@ impl ZargApp {
                 OperationKind::CustomMetadata => {
                     PathBuf::from(self.operation.archive.trim()).is_file()
                         && self.operation.has_metadata_changes()
+                        && self.operation.valid_metadata_changes()
                 }
                 OperationKind::UndoCommits => {
                     self.has_current_archive()

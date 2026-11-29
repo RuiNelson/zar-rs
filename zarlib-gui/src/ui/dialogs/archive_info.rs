@@ -356,6 +356,12 @@ pub(super) fn info_ratio_bar(ui: &mut egui::Ui, ratio: Option<f64>) {
         }
     }
 }
+fn commit_header_label(id: &str, name: Option<&str>, size: u64) -> String {
+    match name {
+        Some(name) => format!("Commit {id} - {name} - {}", display_size(size)),
+        None => format!("Commit {id} - {}", display_size(size)),
+    }
+}
 fn render_info_contents(
     ui: &mut egui::Ui,
     view: &ArchiveInfoView,
@@ -469,9 +475,10 @@ fn render_info_contents(
         )
         .show_header(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Commit {id} - {}",
-                    display_size(commit.commit.size)
+                ui.label(commit_header_label(
+                    &id,
+                    commit.commit.name.as_deref(),
+                    commit.commit.size,
                 ));
                 if encrypted {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -533,30 +540,8 @@ fn render_commit_info(
         .num_columns(2)
         .spacing([16.0, 4.0])
         .show(ui, |ui| {
-            info_row(ui, "Stored size", display_size(commit.size));
-            if show_contents && let Some(created) = commit.created_unix_millis {
-                info_row(ui, "Created", operations::format_unix_millis(created));
-            }
-            if show_contents && let Some(user) = &commit.user {
-                info_row(ui, "User", user);
-            }
-            if show_contents && let Some(name) = &commit.name {
-                info_row(ui, "Name", name);
-            }
             if show_contents && let Some(description) = &commit.description {
                 info_row(ui, "Description", description);
-            }
-            info_row(ui, "Header", display_size(u64::from(commit.header_size)));
-            info_row(ui, "Data", display_size(commit.data_size));
-            if show_contents {
-                info_row(
-                    ui,
-                    "Cross-commit references",
-                    commit.cross_commit_references.as_ref().map_or_else(
-                        || "unavailable".to_owned(),
-                        |references| references.len().to_string(),
-                    ),
-                );
             }
             if show_contents {
                 info_row(
@@ -567,9 +552,27 @@ fn render_commit_info(
                         .map(display_size)
                         .unwrap_or_else(|| "unavailable (encrypted header)".to_owned()),
                 );
+            }
+            info_row(ui, "Header", display_size(u64::from(commit.header_size)));
+            info_row(ui, "Data", display_size(commit.data_size));
+            if show_contents && let Some(created) = commit.created_unix_millis {
+                info_row(ui, "Created", operations::format_unix_millis(created));
+            }
+            if show_contents && let Some(user) = &commit.user {
+                info_row(ui, "User", user);
+            }
+            if show_contents {
                 ui.label(egui::RichText::new("Ratio").weak());
                 info_ratio_bar(ui, commit.ratio_percent.map(|percent| percent / 100.0));
                 ui.end_row();
+                info_row(
+                    ui,
+                    "Cross-commit references",
+                    commit.cross_commit_references.as_ref().map_or_else(
+                        || "unavailable".to_owned(),
+                        |references| references.len().to_string(),
+                    ),
+                );
             }
             if show_contents && let Some(header) = &commit.header_compression {
                 info_row(
@@ -775,6 +778,19 @@ fn render_block_info(ui: &mut egui::Ui, index: usize, blocks: &[BlockInfo]) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn commit_header_includes_name_only_when_present() {
+        let size = display_size(1234);
+        assert_eq!(
+            commit_header_label("0123abcd", Some("Release_backup"), 1234),
+            format!("Commit 0123abcd - Release_backup - {size}")
+        );
+        assert_eq!(
+            commit_header_label("0123abcd", None, 1234),
+            format!("Commit 0123abcd - {size}")
+        );
+    }
+
     fn wait_for_info(app: &mut ZargApp) {
         let context = egui::Context::default();
         for _ in 0..12_000 {
@@ -892,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn commit_name_and_description_are_shown_in_archive_info() {
+    fn commit_details_omit_title_fields_and_follow_requested_order() {
         let directory = tempfile::tempdir().unwrap();
         let input = directory.path().join("details.txt");
         let archive = directory.path().join("archive.zar");
@@ -931,9 +947,20 @@ mod tests {
             collect_text(&shape.shape, &mut texts);
         }
         output.drop_without_applying_deltas();
-        assert!(texts.iter().any(|text| text == "Name"));
-        assert!(texts.iter().any(|text| text == "Release_backup"));
-        assert!(texts.iter().any(|text| text == "Description"));
+        assert!(!texts.iter().any(|text| text == "Stored size"));
+        assert!(!texts.iter().any(|text| text == "Name"));
+        assert!(!texts.iter().any(|text| text == "Release_backup"));
+        for label in ["Description", "Uncompressed", "Header", "Data"] {
+            assert!(texts.iter().any(|text| text == label), "missing {label}");
+        }
+        let description = texts.iter().position(|text| text == "Description").unwrap();
+        let uncompressed = texts
+            .iter()
+            .position(|text| text == "Uncompressed")
+            .unwrap();
+        let header = texts.iter().position(|text| text == "Header").unwrap();
+        let data = texts.iter().position(|text| text == "Data").unwrap();
+        assert!(description < uncompressed && uncompressed < header && header < data);
         assert!(
             texts
                 .iter()
