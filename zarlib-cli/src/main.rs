@@ -105,6 +105,7 @@ fn prompt_password_set(
     Ok(passwords)
 }
 
+#[allow(clippy::type_complexity)]
 fn parse_password_commit_ids(
     commit_ids: &[String],
 ) -> Result<Vec<([u8; 4], &str)>, Box<dyn std::error::Error>> {

@@ -390,27 +390,6 @@ pub(crate) fn run(kind: &str, argument: Option<&str>) -> ExitCode {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn icon_theme_settings_fall_back_per_field() {
-        let mut theme = None;
-        let mut icons = None;
-        parse_settings("theme=dark\n", &mut theme, &mut icons).unwrap();
-        parse_settings("theme=light\nicon_theme=flat\n", &mut theme, &mut icons).unwrap();
-        assert_eq!(theme, Some(ThemeMode::Dark));
-        assert_eq!(icons, Some(IconTheme::Flat));
-        let saved = render_settings(theme.unwrap(), icons.unwrap());
-        let mut saved_theme = None;
-        let mut saved_icons = None;
-        parse_settings(&saved, &mut saved_theme, &mut saved_icons).unwrap();
-        assert_eq!((saved_theme, saved_icons), (theme, icons));
-        assert!(parse_settings("icon_theme=invalid\n", &mut None, &mut None).is_err());
-    }
-}
-
 pub(crate) fn ask(kind: &str, arg: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     let result = Command::new(crate::SELF_EXECUTABLE)
         .arg("--linux-dialog")
@@ -459,4 +438,25 @@ fn spawn_dialog(kind: &str, argument: Option<&str>) -> Result<(), String> {
         Err(error) => eprintln!("zarmount: cannot wait for {kind} dialog: {error}"),
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_theme_settings_fall_back_per_field() {
+        let mut theme = None;
+        let mut icons = None;
+        parse_settings("theme=dark\n", &mut theme, &mut icons).unwrap();
+        parse_settings("theme=light\nicon_theme=flat\n", &mut theme, &mut icons).unwrap();
+        assert_eq!(theme, Some(ThemeMode::Dark));
+        assert_eq!(icons, Some(IconTheme::Flat));
+        let saved = render_settings(theme.unwrap(), icons.unwrap());
+        let mut saved_theme = None;
+        let mut saved_icons = None;
+        parse_settings(&saved, &mut saved_theme, &mut saved_icons).unwrap();
+        assert_eq!((saved_theme, saved_icons), (theme, icons));
+        assert!(parse_settings("icon_theme=invalid\n", &mut None, &mut None).is_err());
+    }
 }

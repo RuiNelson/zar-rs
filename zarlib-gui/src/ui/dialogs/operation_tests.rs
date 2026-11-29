@@ -177,8 +177,10 @@ fn fields_cover_encryption_commit_range_and_details_states() {
 #[test]
 fn commit_combobox_options_expand_names_but_preserve_raw_commit_ids() {
     let context = egui::Context::default();
-    let mut app = ZargApp::default();
-    app.operation = form(OperationKind::JoinCommits, "archive.zar");
+    let mut app = ZargApp {
+        operation: form(OperationKind::JoinCommits, "archive.zar"),
+        ..Default::default()
+    };
     app.operation.commit_names = std::collections::BTreeMap::from([
         ("first".to_owned(), "release_1".to_owned()),
         ("last".to_owned(), "release_2".to_owned()),
@@ -208,8 +210,10 @@ fn commit_combobox_options_expand_names_but_preserve_raw_commit_ids() {
 
 #[test]
 fn join_form_prefills_details_from_the_selected_commit_range() {
-    let mut app = ZargApp::default();
-    app.operation = form(OperationKind::JoinCommits, "archive.zar");
+    let mut app = ZargApp {
+        operation: form(OperationKind::JoinCommits, "archive.zar"),
+        ..Default::default()
+    };
     app.operation.commit_names = std::collections::BTreeMap::from([
         ("first".to_owned(), "release_1".to_owned()),
         ("middle".to_owned(), "release_2".to_owned()),
