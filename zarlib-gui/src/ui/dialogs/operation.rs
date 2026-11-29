@@ -538,6 +538,7 @@ impl ZargApp {
                             }
                         });
                 });
+                ui.weak("Up to 8 lines; 128 characters per line");
                 ui.horizontal(|ui| {
                     ui.label("Write to");
                     ui.allocate_ui_with_layout(
@@ -901,13 +902,13 @@ impl ZargApp {
                 ui.add_sized(
                     [ui.available_width(), 64.0],
                     egui::TextEdit::multiline(&mut self.operation.commit_description)
-                        .char_limit(1024)
+                        .char_limit(operations::COMMIT_DESCRIPTION_MAX_CHARS)
                         .desired_rows(3),
                 );
                 if !self.operation.valid_commit_description() {
                     ui.colored_label(
                         ui.visuals().error_fg_color,
-                        "Description cannot exceed 1024 characters.",
+                        "Description allows up to 8 lines, with 128 characters per line.",
                     );
                 }
                 ui.horizontal(|ui| {
@@ -1444,17 +1445,20 @@ impl ZargApp {
         }
         ui.horizontal(|ui| {
             ui.label("Description");
-            ui.weak(format!(
-                "{} remaining",
-                1024_usize.saturating_sub(self.operation.commit_description.chars().count())
-            ));
+            ui.weak("Up to 8 lines; 128 characters per line");
         });
         ui.add_sized(
             [ui.available_width(), ui.available_height().max(40.0)],
             egui::TextEdit::multiline(&mut self.operation.commit_description)
                 .id(egui::Id::unique("new-archive-commit-description"))
-                .char_limit(1024),
+                .char_limit(operations::COMMIT_DESCRIPTION_MAX_CHARS),
         );
+        if !self.operation.valid_commit_description() {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Description allows up to 8 lines, with 128 characters per line.",
+            );
+        }
     }
 
     fn render_add_archive_tabs(&mut self, ui: &mut egui::Ui) -> Vec<egui::Response> {
@@ -1616,6 +1620,7 @@ impl ZargApp {
             ));
             ui.add(
                 egui::TextEdit::multiline(&mut self.operation.commit_description)
+                    .char_limit(operations::COMMIT_DESCRIPTION_MAX_CHARS)
                     .desired_rows(3)
                     .hint_text("Empty removes the description"),
             );
@@ -1628,7 +1633,7 @@ impl ZargApp {
             if !self.operation.valid_commit_description() {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
-                    "Description cannot exceed 1024 characters.",
+                    "Description allows up to 8 lines, with 128 characters per line.",
                 );
             }
             if !self.operation.has_commit_details_changes() {
@@ -1797,11 +1802,28 @@ impl ZargApp {
         {
             ui.colored_label(ui.visuals().error_fg_color, "Invalid name (Metadata tab).");
         }
+        if kind == OperationKind::NewArchive
+            && self.operation.new_archive_tab != NewArchiveTab::Metadata
+            && !self.operation.valid_commit_description()
+        {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Invalid description (Metadata tab).",
+            );
+        }
         if kind == OperationKind::AddToArchive {
             if self.operation.add_archive_tab != AddArchiveTab::Metadata
                 && !self.operation.valid_commit_name()
             {
                 ui.colored_label(ui.visuals().error_fg_color, "Invalid name (Metadata tab).");
+            }
+            if self.operation.add_archive_tab != AddArchiveTab::Metadata
+                && !self.operation.valid_commit_description()
+            {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Invalid description (Metadata tab).",
+                );
             }
             if self.operation.add_archive_tab != AddArchiveTab::Encryption
                 && self.operation.password != self.operation.password_confirm
@@ -1854,12 +1876,14 @@ impl ZargApp {
                     passwords_match
                         && encrypted_password_is_valid
                         && self.operation.valid_commit_name()
+                        && self.operation.valid_commit_description()
                 }
                 OperationKind::AddToArchive => {
                     !self.operation.input_paths.is_empty()
                         && passwords_match
                         && encrypted_password_is_valid
                         && self.operation.valid_commit_name()
+                        && self.operation.valid_commit_description()
                         && self
                             .operation
                             .commit_unlocks

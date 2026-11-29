@@ -48,7 +48,7 @@ block size; Metadata sets an optional first-commit name and description;
 Advanced controls file metadata and input handling; Encryption chooses the
 algorithm, scope, and password; Filters restrict the included paths. Commit
 names allow up to 64 ASCII letters, digits, underscores, or periods;
-descriptions allow up to 1024 characters. The
+descriptions allow up to 8 lines of up to 128 characters each. The
 new archive starts as an unsaved session; add files and use **Save** or
 **Save as** to write it. Press **Alt+N** to activate New.
 

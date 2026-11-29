@@ -5,6 +5,10 @@ until a version is released.
 
 ## Unreleased
 
+### Changed
+
+- Commit descriptions are limited to 8 lines of up to 128 characters each.
+
 ## 0.18.0 - 2026-11-28
 
 ### Added

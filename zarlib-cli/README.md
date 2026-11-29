@@ -105,7 +105,7 @@ zarc info backup.zar
 `--remove-description`. Use `--password` for an encrypted selected commit.
 The commit ID remains unchanged; the archive is rewritten through a temporary
 file. Names contain 1-64 ASCII letters, digits, underscores, or periods;
-descriptions contain at most 1024 Unicode characters.
+descriptions contain at most 8 lines of up to 128 Unicode characters each.
 
 ### Compare commits
 

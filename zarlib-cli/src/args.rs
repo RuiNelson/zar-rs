@@ -166,7 +166,10 @@ pub(crate) enum Command {
         user: bool,
         #[arg(long, help = "Name of the new commit")]
         commit_name: Option<String>,
-        #[arg(long, help = "Description of the new commit")]
+        #[arg(
+            long,
+            help = "Description of the new commit (up to 8 lines, 128 characters per line)"
+        )]
         commit_description: Option<String>,
         #[arg(
             long,
@@ -349,7 +352,10 @@ pub(crate) enum Command {
         user: bool,
         #[arg(long, help = "Name of the new commit")]
         commit_name: Option<String>,
-        #[arg(long, help = "Description of the new commit")]
+        #[arg(
+            long,
+            help = "Description of the new commit (up to 8 lines, 128 characters per line)"
+        )]
         commit_description: Option<String>,
         #[arg(
             long,

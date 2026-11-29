@@ -183,7 +183,7 @@ At least one field must be provided. `info_archive` reports both fields, or
 `null` when absent or the header is locked. The update rewrites the archive
 without changing commit IDs and requires the selected commit's password if
 encrypted. Names contain 1-64 ASCII letters, digits, underscores or periods;
-descriptions contain at most 1024 Unicode characters.
+descriptions contain at most 8 lines of up to 128 Unicode characters each.
 
 ## Searching archive files
 

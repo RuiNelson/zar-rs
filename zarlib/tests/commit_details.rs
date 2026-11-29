@@ -137,19 +137,23 @@ fn invalid_commit_details_do_not_change_archive() {
             .is_err()
         );
     }
-    let long = "x".repeat(1025);
-    assert!(
-        update_commit_details(
-            path,
-            "00000001",
-            CommitDetailsUpdate {
-                description: CommitField::Set(&long),
-                ..Default::default()
-            },
-            &PasswordSet::default()
-        )
-        .is_err()
-    );
+    for description in [
+        "x".repeat(129),
+        (0..9).map(|_| "line").collect::<Vec<_>>().join("\n"),
+    ] {
+        assert!(
+            update_commit_details(
+                path,
+                "00000001",
+                CommitDetailsUpdate {
+                    description: CommitField::Set(&description),
+                    ..Default::default()
+                },
+                &PasswordSet::default()
+            )
+            .is_err()
+        );
+    }
     assert!(
         update_commit_details(
             path,
@@ -164,7 +168,10 @@ fn invalid_commit_details_do_not_change_archive() {
     );
     assert_eq!(std::fs::read(path).unwrap(), before);
     let name = "a".repeat(64);
-    let description = "é".repeat(1024);
+    let description = (0..8)
+        .map(|_| "é".repeat(128))
+        .collect::<Vec<_>>()
+        .join("\n");
     update_commit_details(
         path,
         "00000001",

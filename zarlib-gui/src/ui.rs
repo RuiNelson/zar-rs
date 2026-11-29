@@ -751,7 +751,7 @@ impl OperationForm {
     }
 
     fn valid_commit_description(&self) -> bool {
-        self.commit_description.chars().count() <= 1024
+        operations::is_valid_commit_description(&self.commit_description)
     }
 
     fn refresh_join_details_prefill(&mut self) {
@@ -8724,7 +8724,7 @@ fn build_job(
             let options = form.encoding()?;
             if !form.valid_join_details() {
                 return Err(
-                    "Join commit name must be 1-64 ASCII letters, digits, underscores, or periods, and description cannot exceed 1024 characters."
+                    "Join commit name must be 1-64 ASCII letters, digits, underscores, or periods, and description must have at most 8 lines of up to 128 characters each."
                         .into(),
                 );
             }
@@ -8798,7 +8798,10 @@ fn build_job(
                 );
             }
             if !form.valid_commit_description() {
-                return Err("Commit description cannot exceed 1024 characters.".into());
+                return Err(
+                    "Commit description must have at most 8 lines of up to 128 characters each."
+                        .into(),
+                );
             }
             if !form.has_commit_details_changes() {
                 return Err("No commit name or description changes to apply.".into());

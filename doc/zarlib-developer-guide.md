@@ -89,7 +89,7 @@ passwords; unavailable headers cause an error rather than an incomplete diff.
 rewritten archive before replacing it, retaining commit IDs and data blocks.
 Encrypted commits require their password; encrypted headers use a fresh nonce.
 Names contain 1-64 ASCII letters, digits, underscores, or periods;
-descriptions contain at most 1024 Unicode characters. Both fields appear in
+descriptions contain at most 8 lines of up to 128 Unicode characters each. Both fields appear in
 `CommitInfo` when the commit header is unlocked.
 
 ## Searching files

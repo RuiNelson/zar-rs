@@ -83,7 +83,8 @@ removes either field of a selected commit without changing its ID. Use
 provide the selected commit's password if it is encrypted. The archive is
 rewritten through a temporary file. `info_archive_with_passwords` returns the
 fields when the header is readable. Names contain 1-64 ASCII letters, digits,
-underscores or periods; descriptions contain at most 1024 Unicode characters.
+underscores or periods; descriptions contain at most 8 lines of up to 128
+Unicode characters each.
 
 ## Search
 

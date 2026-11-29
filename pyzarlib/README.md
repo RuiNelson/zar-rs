@@ -26,7 +26,7 @@ name=..., description=..., remove_name=False, remove_description=False,
 password=None, passwords=None)` to change existing fields. `info_archive`
 returns `name` and `description`, or `None` when absent or the header is
 locked. Names contain 1-64 ASCII letters, digits, underscores or periods;
-descriptions contain at most 1024 Unicode characters. Updating preserves the
+descriptions contain at most 8 lines of up to 128 Unicode characters each. Updating preserves the
 commit ID and requires the selected commit's password when encrypted.
 ZIP, 7z, RAR, ISO, TAR, TAR.GZ, TGZ, and GZ paths in `create_archive` and `add_archive` are
 imported by their internal entry paths. Encrypted ZIP/7z/RAR sources and

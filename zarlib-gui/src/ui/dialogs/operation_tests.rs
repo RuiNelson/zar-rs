@@ -722,9 +722,16 @@ fn new_archive_metadata_limits_paste_and_validates_name() {
     app.operation.new_archive_tab = NewArchiveTab::Metadata;
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0));
 
-    for (field, pasted) in [
-        ("new-archive-commit-name", "a".repeat(80)),
-        ("new-archive-commit-description", "é".repeat(1100)),
+    for (field, pasted, type_after_paste) in [
+        ("new-archive-commit-name", "a".repeat(80), true),
+        (
+            "new-archive-commit-description",
+            (0..8)
+                .map(|_| "é".repeat(128))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            false,
+        ),
     ] {
         context
             .run_ui(
@@ -748,21 +755,34 @@ fn new_archive_metadata_limits_paste_and_validates_name() {
                 |ui| app.render_new_archive_tab_contents(ui),
             )
             .drop_without_applying_deltas();
-        context
-            .run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events: vec![egui::Event::Text("x".into())],
-                    ..Default::default()
-                },
-                |ui| app.render_new_archive_tab_contents(ui),
-            )
-            .drop_without_applying_deltas();
+        if type_after_paste {
+            context
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![egui::Event::Text("x".into())],
+                        ..Default::default()
+                    },
+                    |ui| app.render_new_archive_tab_contents(ui),
+                )
+                .drop_without_applying_deltas();
+        }
     }
 
     assert_eq!(app.operation.commit_name, "a".repeat(64));
-    assert_eq!(app.operation.commit_description, "é".repeat(1024));
+    assert_eq!(
+        app.operation.commit_description,
+        (0..8)
+            .map(|_| "é".repeat(128))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
     assert!(action_enabled(&mut app, OperationKind::NewArchive));
+    app.operation.commit_description = "é".repeat(129);
+    assert!(!action_enabled(&mut app, OperationKind::NewArchive));
+    app.operation.commit_description = (0..9).map(|_| "x").collect::<Vec<_>>().join("\n");
+    assert!(!action_enabled(&mut app, OperationKind::NewArchive));
+    app.operation.commit_description = "Valid description".into();
     app.operation.commit_name = "not valid".into();
     assert!(!action_enabled(&mut app, OperationKind::NewArchive));
     app.operation.commit_name.clear();
@@ -827,7 +847,11 @@ fn new_archive_metadata_counters_and_editor_fill_available_space() {
         }
         output.drop_without_applying_deltas();
         assert!(texts.iter().any(|text| text == "58 remaining"));
-        assert!(texts.iter().any(|text| text == "1012 remaining"));
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Up to 8 lines; 128 characters per line")
+        );
     }
 }
 
@@ -1007,9 +1031,16 @@ fn add_archive_metadata_limits_paste_and_disables_invalid_names() {
     app.operation.input_paths.push("input".into());
     app.operation.add_archive_tab = AddArchiveTab::Metadata;
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0));
-    for (field, pasted) in [
-        ("new-archive-commit-name", "a".repeat(80)),
-        ("new-archive-commit-description", "é".repeat(1100)),
+    for (field, pasted, type_after_paste) in [
+        ("new-archive-commit-name", "a".repeat(80), true),
+        (
+            "new-archive-commit-description",
+            (0..8)
+                .map(|_| "é".repeat(128))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            false,
+        ),
     ] {
         context
             .run_ui(
@@ -1033,10 +1064,33 @@ fn add_archive_metadata_limits_paste_and_disables_invalid_names() {
                 |ui| app.render_add_archive_tab_contents(ui),
             )
             .drop_without_applying_deltas();
+        if type_after_paste {
+            context
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![egui::Event::Text("x".into())],
+                        ..Default::default()
+                    },
+                    |ui| app.render_add_archive_tab_contents(ui),
+                )
+                .drop_without_applying_deltas();
+        }
     }
     assert_eq!(app.operation.commit_name, "a".repeat(64));
-    assert_eq!(app.operation.commit_description, "é".repeat(1024));
+    assert_eq!(
+        app.operation.commit_description,
+        (0..8)
+            .map(|_| "é".repeat(128))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
     assert!(action_enabled(&mut app, OperationKind::AddToArchive));
+    app.operation.commit_description = "é".repeat(129);
+    assert!(!action_enabled(&mut app, OperationKind::AddToArchive));
+    app.operation.commit_description = (0..9).map(|_| "x").collect::<Vec<_>>().join("\n");
+    assert!(!action_enabled(&mut app, OperationKind::AddToArchive));
+    app.operation.commit_description = "Valid description".into();
     app.operation.commit_name = "invalid name".into();
     assert!(!action_enabled(&mut app, OperationKind::AddToArchive));
     app.operation.add_archive_tab = AddArchiveTab::Files;

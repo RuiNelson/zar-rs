@@ -3,6 +3,27 @@ use std::collections::HashMap;
 
 pub(crate) const COMMIT_NAME_KEY: &str = "zar.commit.name";
 pub(crate) const COMMIT_DESCRIPTION_KEY: &str = "zar.commit.description";
+pub const COMMIT_DESCRIPTION_MAX_LINE_CHARS: usize = 128;
+pub const COMMIT_DESCRIPTION_MAX_LINES: usize = 8;
+pub const COMMIT_DESCRIPTION_MAX_CHARS: usize = COMMIT_DESCRIPTION_MAX_LINES
+    * COMMIT_DESCRIPTION_MAX_LINE_CHARS
+    + 2 * (COMMIT_DESCRIPTION_MAX_LINES - 1);
+
+/// Checks the per-line character and total line limits for a commit description.
+pub fn is_valid_commit_description(description: &str) -> bool {
+    let lines = description.split('\n');
+    let mut line_count = 0;
+    for line in lines {
+        line_count += 1;
+        if line_count > COMMIT_DESCRIPTION_MAX_LINES
+            || line.strip_suffix('\r').unwrap_or(line).chars().count()
+                > COMMIT_DESCRIPTION_MAX_LINE_CHARS
+        {
+            return false;
+        }
+    }
+    true
+}
 
 /// Optional name and description to store on a newly created commit.
 #[derive(Debug, Clone, Copy, Default)]
@@ -60,9 +81,11 @@ pub(crate) fn apply_update(
         );
     }
     if let CommitField::Set(description) = update.description
-        && description.chars().count() > 1024
+        && !is_valid_commit_description(description)
     {
-        return Err("commit description exceeds 1024 characters".into());
+        return Err(
+            "commit description must have at most 8 lines of up to 128 characters each".into(),
+        );
     }
     for (key, field) in [
         (COMMIT_NAME_KEY, update.name),
@@ -79,4 +102,23 @@ pub(crate) fn apply_update(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn description_validation_enforces_line_and_character_limits() {
+        assert!(is_valid_commit_description(""));
+        assert!(is_valid_commit_description(&"é".repeat(128)));
+        assert!(!is_valid_commit_description(&"é".repeat(129)));
+        let eight_lines = (0..8)
+            .map(|_| "x".repeat(128))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(is_valid_commit_description(&eight_lines));
+        assert!(!is_valid_commit_description(&format!("{eight_lines}\nx")));
+        assert!(is_valid_commit_description("first\r\nsecond"));
+    }
 }
