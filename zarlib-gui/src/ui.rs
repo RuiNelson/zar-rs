@@ -316,7 +316,9 @@ pub(crate) enum UiIcon {
     NewArchive,
     Quit,
     Find,
+    Edit,
     SelectAll,
+    SelectInvert,
     ClearSelection,
     Refresh,
     ListContents,
@@ -336,6 +338,10 @@ pub(crate) enum UiIcon {
     Remove,
     Browse,
     View,
+    ViewNormal,
+    ViewCompact,
+    ViewDetails,
+    ViewStructured,
     GoUp,
     ClearInputs,
     Confirm,
@@ -404,7 +410,9 @@ pub(crate) fn icon_bytes(icon: UiIcon, theme: crate::settings::IconTheme) -> &'s
         UiIcon::SaveArchive => themed_icon!("actions/document-save.png"),
         UiIcon::Quit => themed_icon!("actions/application-exit.png"),
         UiIcon::Find => themed_icon!("actions/edit-find.png"),
+        UiIcon::Edit => themed_icon!("actions/edit.png"),
         UiIcon::SelectAll => themed_icon!("actions/edit-select-all.png"),
+        UiIcon::SelectInvert => themed_icon!("actions/edit-select-invert.png"),
         UiIcon::ClearSelection | UiIcon::ClearInputs => {
             themed_icon!("actions/edit-clear.png")
         }
@@ -430,6 +438,10 @@ pub(crate) fn icon_bytes(icon: UiIcon, theme: crate::settings::IconTheme) -> &'s
         UiIcon::Remove => themed_icon!("actions/archive-remove.png"),
         UiIcon::Browse => themed_icon!("actions/document-open-folder.png"),
         UiIcon::View => themed_icon!("actions/view.png"),
+        UiIcon::ViewNormal => themed_icon!("actions/view-normal.png"),
+        UiIcon::ViewCompact => themed_icon!("actions/view-compact.png"),
+        UiIcon::ViewDetails => themed_icon!("actions/view-details.png"),
+        UiIcon::ViewStructured => themed_icon!("actions/view-structured.png"),
         UiIcon::GoUp => themed_icon!("actions/go-up.png"),
         UiIcon::Confirm => themed_icon!("actions/dialog-ok.png"),
         UiIcon::ConfirmApply => themed_icon!("actions/dialog-ok-apply.png"),
@@ -5669,7 +5681,7 @@ impl ZargApp {
             );
             icon_menu_button(
                 ui,
-                icon_texture(ui.ctx(), &self.icons, UiIcon::SelectAll),
+                icon_texture(ui.ctx(), &self.icons, UiIcon::Edit),
                 "Edit",
                 |ui| {
                     if icon_button(ui, &self.icons, UiIcon::Undo, "Undo", self.can_undo()).clicked()
@@ -5707,7 +5719,7 @@ impl ZargApp {
                     if icon_button(
                         ui,
                         &self.icons,
-                        UiIcon::SelectAll,
+                        UiIcon::SelectInvert,
                         "Invert selection",
                         !self.entries.is_empty() && !self.busy,
                     )
@@ -5738,16 +5750,24 @@ impl ZargApp {
                 icon_texture(ui.ctx(), &self.icons, UiIcon::View),
                 "View",
                 |ui| {
-                    for (view, label) in [
-                        (ArchiveView::Normal, "Normal"),
-                        (ArchiveView::Compact, "Compact"),
-                        (ArchiveView::Details, "Details"),
-                        (ArchiveView::Structured, "Structured"),
+                    for (view, icon, label) in [
+                        (ArchiveView::Normal, UiIcon::ViewNormal, "Normal"),
+                        (ArchiveView::Compact, UiIcon::ViewCompact, "Compact"),
+                        (ArchiveView::Details, UiIcon::ViewDetails, "Details"),
+                        (
+                            ArchiveView::Structured,
+                            UiIcon::ViewStructured,
+                            "Structured",
+                        ),
                     ] {
-                        if ui
-                            .selectable_value(&mut self.archive_view, view, label)
-                            .clicked()
-                        {
+                        let icon = icon_texture(ui.ctx(), &self.icons, icon);
+                        let response = ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Image::new(&icon).fit_to_exact_size(egui::vec2(16.0, 16.0)),
+                            );
+                            ui.selectable_value(&mut self.archive_view, view, label)
+                        });
+                        if response.inner.clicked() {
                             ui.close();
                         }
                     }

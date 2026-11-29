@@ -137,6 +137,27 @@ fn menu_navigation_changes_view_and_opens_dialogs() {
     click(&context, &mut app, "View");
     click(&context, &mut app, "Details");
     assert_eq!(app.archive_view, ArchiveView::Details);
+    assert!(
+        app.icons
+            .textures
+            .borrow()
+            .contains_key(&UiIcon::ViewDetails)
+    );
+    for (view, icon, label) in [
+        (ArchiveView::Normal, UiIcon::ViewNormal, "Normal"),
+        (ArchiveView::Compact, UiIcon::ViewCompact, "Compact"),
+        (ArchiveView::Details, UiIcon::ViewDetails, "Details"),
+        (
+            ArchiveView::Structured,
+            UiIcon::ViewStructured,
+            "Structured",
+        ),
+    ] {
+        click(&context, &mut app, "View");
+        click(&context, &mut app, label);
+        assert_eq!(app.archive_view, view);
+        assert!(app.icons.textures.borrow().contains_key(&icon));
+    }
     click(&context, &mut app, "View");
     click(&context, &mut app, "Uncompressed size");
     assert_eq!(app.sort_by, SortBy::UncompressedSize);
