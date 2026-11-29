@@ -76,6 +76,10 @@ pub(in crate::ui) fn commit_selectable_option(
     }
 }
 
+fn commit_option_label(id: &str, names: &BTreeMap<String, String>) -> String {
+    commit_display_label(id, names)
+}
+
 pub(super) fn render_filter_patterns(
     ui: &mut egui::Ui,
     include_files: &mut String,
@@ -465,14 +469,18 @@ impl ZargApp {
                         &self.operation.archive_passwords,
                     );
                     egui::ComboBox::from_id_salt("remove-first-commit")
-                        .selected_text(&self.operation.from_id)
+                        .selected_text(commit_option_label(
+                            &self.operation.from_id,
+                            &self.operation.commit_names,
+                        ))
                         .show_ui(ui, |ui| {
                             for id in &self.operation.commit_ids {
+                                let label = commit_option_label(id, &self.operation.commit_names);
                                 let response = commit_selectable_option(
                                     ui,
                                     &self.icons,
                                     id,
-                                    id,
+                                    &label,
                                     self.operation.from_id == *id,
                                     &self.operation.encrypted_commit_ids,
                                     &self.operation.archive_passwords,
@@ -507,14 +515,18 @@ impl ZargApp {
                         &self.operation.archive_passwords,
                     );
                     egui::ComboBox::from_id_salt("remove-last-commit")
-                        .selected_text(&self.operation.to_id)
+                        .selected_text(commit_option_label(
+                            &self.operation.to_id,
+                            &self.operation.commit_names,
+                        ))
                         .show_ui(ui, |ui| {
                             for id in self.operation.commit_ids.iter().skip(first) {
+                                let label = commit_option_label(id, &self.operation.commit_names);
                                 let response = commit_selectable_option(
                                     ui,
                                     &self.icons,
                                     id,
-                                    id,
+                                    &label,
                                     self.operation.to_id == *id,
                                     &self.operation.encrypted_commit_ids,
                                     &self.operation.archive_passwords,
@@ -590,14 +602,19 @@ impl ZargApp {
                             &self.operation.archive_passwords,
                         );
                         egui::ComboBox::from_id_salt("change-commits-from")
-                            .selected_text(&self.operation.from_id)
+                            .selected_text(commit_option_label(
+                                &self.operation.from_id,
+                                &self.operation.commit_names,
+                            ))
                             .show_ui(ui, |ui| {
                                 for id in &self.operation.commit_ids {
+                                    let label =
+                                        commit_option_label(id, &self.operation.commit_names);
                                     let response = commit_selectable_option(
                                         ui,
                                         &self.icons,
                                         id,
-                                        id,
+                                        &label,
                                         self.operation.from_id == *id,
                                         &self.operation.encrypted_commit_ids,
                                         &self.operation.archive_passwords,
@@ -617,7 +634,10 @@ impl ZargApp {
                             &self.operation.archive_passwords,
                         );
                         egui::ComboBox::from_id_salt("change-commits-to")
-                            .selected_text(&self.operation.to_id)
+                            .selected_text(commit_option_label(
+                                &self.operation.to_id,
+                                &self.operation.commit_names,
+                            ))
                             .show_ui(ui, |ui| {
                                 let start = self
                                     .operation
@@ -626,11 +646,13 @@ impl ZargApp {
                                     .position(|id| id == &self.operation.from_id)
                                     .unwrap_or(0);
                                 for id in self.operation.commit_ids.iter().skip(start) {
+                                    let label =
+                                        commit_option_label(id, &self.operation.commit_names);
                                     let response = commit_selectable_option(
                                         ui,
                                         &self.icons,
                                         id,
-                                        id,
+                                        &label,
                                         self.operation.to_id == *id,
                                         &self.operation.encrypted_commit_ids,
                                         &self.operation.archive_passwords,
@@ -757,14 +779,18 @@ impl ZargApp {
                         &self.operation.archive_passwords,
                     );
                     egui::ComboBox::from_id_salt("join-from-commit")
-                        .selected_text(&self.operation.from_id)
+                        .selected_text(commit_option_label(
+                            &self.operation.from_id,
+                            &self.operation.commit_names,
+                        ))
                         .show_ui(ui, |ui| {
                             for id in &self.operation.commit_ids {
+                                let label = commit_option_label(id, &self.operation.commit_names);
                                 let response = commit_selectable_option(
                                     ui,
                                     &self.icons,
                                     id,
-                                    id,
+                                    &label,
                                     self.operation.from_id == *id,
                                     &self.operation.encrypted_commit_ids,
                                     &self.operation.archive_passwords,
@@ -790,14 +816,18 @@ impl ZargApp {
                         &self.operation.archive_passwords,
                     );
                     egui::ComboBox::from_id_salt("join-to-commit")
-                        .selected_text(&self.operation.to_id)
+                        .selected_text(commit_option_label(
+                            &self.operation.to_id,
+                            &self.operation.commit_names,
+                        ))
                         .show_ui(ui, |ui| {
                             for id in self.operation.commit_ids.iter().skip(min_to_position) {
+                                let label = commit_option_label(id, &self.operation.commit_names);
                                 let response = commit_selectable_option(
                                     ui,
                                     &self.icons,
                                     id,
-                                    id,
+                                    &label,
                                     self.operation.to_id == *id,
                                     &self.operation.encrypted_commit_ids,
                                     &self.operation.archive_passwords,
@@ -958,17 +988,14 @@ impl ZargApp {
                         &self.operation.archive_passwords,
                     );
                     egui::ComboBox::from_id_salt("list-last-commit")
-                        .selected_text(selected_commit_label(
+                        .selected_text(commit_option_label(
                             &self.operation.to,
-                            &self.operation.commit_ids,
+                            &self.operation.commit_names,
                         ))
                         .show_ui(ui, |ui| {
-                            for (index, commit_id) in self.operation.commit_ids.iter().enumerate() {
-                                let label = if index + 1 == self.operation.commit_ids.len() {
-                                    format!("Last commit ({commit_id})")
-                                } else {
-                                    commit_id.clone()
-                                };
+                            for commit_id in &self.operation.commit_ids {
+                                let label =
+                                    commit_option_label(commit_id, &self.operation.commit_names);
                                 let response = commit_selectable_option(
                                     ui,
                                     &self.icons,
@@ -1047,17 +1074,14 @@ impl ZargApp {
                         &self.operation.archive_passwords,
                     );
                     egui::ComboBox::from_id_salt("extract-last-commit")
-                        .selected_text(selected_commit_label(
+                        .selected_text(commit_option_label(
                             &self.operation.to,
-                            &self.operation.commit_ids,
+                            &self.operation.commit_names,
                         ))
                         .show_ui(ui, |ui| {
-                            for (index, commit_id) in self.operation.commit_ids.iter().enumerate() {
-                                let label = if index + 1 == self.operation.commit_ids.len() {
-                                    format!("Last commit ({commit_id})")
-                                } else {
-                                    commit_id.clone()
-                                };
+                            for commit_id in &self.operation.commit_ids {
+                                let label =
+                                    commit_option_label(commit_id, &self.operation.commit_names);
                                 let response = commit_selectable_option(
                                     ui,
                                     &self.icons,
@@ -1483,9 +1507,9 @@ impl ZargApp {
             );
             egui::ComboBox::from_id_salt("change-commit-details-id")
                 .selected_text(if selected.is_empty() {
-                    "Select commit"
+                    "Select commit".to_owned()
                 } else {
-                    &selected
+                    commit_option_label(&selected, &self.operation.commit_names)
                 })
                 .show_ui(ui, |ui| {
                     for id in &self.operation.commit_ids {
@@ -1493,7 +1517,7 @@ impl ZargApp {
                             ui,
                             &self.icons,
                             id,
-                            id,
+                            &commit_option_label(id, &self.operation.commit_names),
                             selected == *id,
                             &self.operation.encrypted_commit_ids,
                             &self.operation.archive_passwords,

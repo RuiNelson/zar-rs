@@ -666,6 +666,7 @@ pub(super) struct OperationForm {
     existing: usize,
     to: String,
     commit_ids: Vec<String>,
+    commit_names: BTreeMap<String, String>,
     encrypted_commit_ids: BTreeSet<String>,
     remove_text: String,
 }
@@ -876,6 +877,7 @@ enum UiEvent {
         ids: Vec<String>,
         encrypted: BTreeSet<String>,
         names: BTreeMap<String, String>,
+        descriptions: BTreeMap<String, String>,
     },
     SelectedCommit(String),
     ArchivePath {
@@ -1622,6 +1624,7 @@ pub struct ZargApp {
     commit_ids: Vec<String>,
     encrypted_commit_ids: BTreeSet<String>,
     commit_names: BTreeMap<String, String>,
+    commit_descriptions: BTreeMap<String, String>,
     selected_commit: String,
     file_dialog: dialogs::file_picker::FileDialog,
 }
@@ -1759,6 +1762,7 @@ impl Default for ZargApp {
             commit_ids: Vec::new(),
             encrypted_commit_ids: BTreeSet::new(),
             commit_names: BTreeMap::new(),
+            commit_descriptions: BTreeMap::new(),
             selected_commit: String::new(),
             file_dialog: dialogs::file_picker::FileDialog::new(),
         }
@@ -2020,6 +2024,7 @@ impl ZargApp {
                                 operations::info_archive(&archive, false).map_err(|error| {
                                     format!("Cannot inspect archive commits: {error}")
                                 })?;
+                            app.operation.commit_names = commit_names(&commits);
                             app.operation.extract_has_encrypted_commits = commits
                                 .iter()
                                 .any(|commit| commit.header_encrypted || commit.data_encrypted);
@@ -2324,27 +2329,33 @@ impl ZargApp {
                     return;
                 }
             };
-            let (ids, encrypted, names) = match operations::info_archive(&archive_to_read, false) {
-                Ok(commits) => {
-                    let ids: Vec<String> = commits
-                        .iter()
-                        .map(|commit| format!("{:08x}", u32::from_le_bytes(commit.id)))
-                        .collect();
-                    let encrypted = commits
-                        .iter()
-                        .filter(|commit| commit.header_encrypted || commit.data_encrypted)
-                        .map(|commit| format!("{:08x}", u32::from_le_bytes(commit.id)))
-                        .collect();
-                    (ids, encrypted, commit_names(&commits))
-                }
-                Err(error) => {
-                    finish_with_events(
-                        events_tx,
-                        Err(format!("Cannot read archive commits: {error}")),
-                    );
-                    return;
-                }
-            };
+            let (ids, encrypted, names, descriptions) =
+                match operations::info_archive(&archive_to_read, false) {
+                    Ok(commits) => {
+                        let ids: Vec<String> = commits
+                            .iter()
+                            .map(|commit| format!("{:08x}", u32::from_le_bytes(commit.id)))
+                            .collect();
+                        let encrypted = commits
+                            .iter()
+                            .filter(|commit| commit.header_encrypted || commit.data_encrypted)
+                            .map(|commit| format!("{:08x}", u32::from_le_bytes(commit.id)))
+                            .collect();
+                        (
+                            ids,
+                            encrypted,
+                            commit_names(&commits),
+                            commit_descriptions(&commits),
+                        )
+                    }
+                    Err(error) => {
+                        finish_with_events(
+                            events_tx,
+                            Err(format!("Cannot read archive commits: {error}")),
+                        );
+                        return;
+                    }
+                };
             let background = BackgroundExtraction::start(
                 archive_to_read.clone(),
                 ids.last().cloned(),
@@ -2385,6 +2396,7 @@ impl ZargApp {
                 ids,
                 encrypted,
                 names,
+                descriptions,
             });
             let count = toc.0.len();
             let _ = events_tx.send(UiEvent::SelectedCommit(String::new()));
@@ -2423,6 +2435,7 @@ impl ZargApp {
         self.commit_ids.clear();
         self.encrypted_commit_ids.clear();
         self.commit_names.clear();
+        self.commit_descriptions.clear();
         self.selected_commit.clear();
         self.selected.clear();
         self.selection_anchor = None;
@@ -2651,6 +2664,7 @@ impl ZargApp {
                             ids,
                             encrypted,
                             names: commit_names(&commits),
+                            descriptions: commit_descriptions(&commits),
                         });
                         let _ = events_tx.send(UiEvent::RememberPasswords(remembered));
                         let _ = events_tx.send(UiEvent::SelectedCommit(String::new()));
@@ -2734,6 +2748,7 @@ impl ZargApp {
                     ids,
                     encrypted,
                     names: commit_names(&commits),
+                    descriptions: commit_descriptions(&commits),
                 });
                 let _ = events_tx.send(UiEvent::SelectedCommit(String::new()));
                 let _ = events_tx.send(UiEvent::Loaded(Ok(toc)));
@@ -3271,6 +3286,7 @@ impl ZargApp {
                             ids,
                             encrypted,
                             names: commit_names(&commits),
+                            descriptions: commit_descriptions(&commits),
                         });
                         let _ = events_tx.send(UiEvent::RememberPasswords(remembered));
                         let _ = events_tx.send(UiEvent::SelectedCommit(String::new()));
@@ -3399,6 +3415,7 @@ impl ZargApp {
                             ids,
                             encrypted,
                             names: commit_names(&commits),
+                            descriptions: commit_descriptions(&commits),
                         });
                         let _ = events_tx.send(UiEvent::RememberPasswords(remembered));
                         let _ = events_tx.send(UiEvent::SelectedCommit(String::new()));
@@ -3509,6 +3526,7 @@ impl ZargApp {
                             ids,
                             encrypted,
                             names: commit_names(&commits),
+                            descriptions: commit_descriptions(&commits),
                         });
                         let _ = events_tx.send(UiEvent::SelectedCommit(String::new()));
                         let _ = events_tx.send(UiEvent::Loaded(Ok(toc)));
@@ -4237,6 +4255,7 @@ impl ZargApp {
                             ids,
                             encrypted,
                             names: commit_names(&commits),
+                            descriptions: commit_descriptions(&commits),
                         });
                     }
                     Err(error) => {
@@ -4815,6 +4834,7 @@ impl ZargApp {
                     self.commit_ids.clear();
                     self.encrypted_commit_ids.clear();
                     self.commit_names.clear();
+                    self.commit_descriptions.clear();
                     self.selected_commit.clear();
                     self.latest_archive_empty = None;
                     self.imported_archive_dir = None;
@@ -4840,10 +4860,12 @@ impl ZargApp {
                     ids,
                     encrypted,
                     names,
+                    descriptions,
                 } => {
                     self.commit_ids = ids;
                     self.encrypted_commit_ids = encrypted;
                     self.commit_names = names;
+                    self.commit_descriptions = descriptions;
                 }
                 UiEvent::BackgroundExtraction(background) => {
                     self.background_extraction = Some(background);
@@ -4899,6 +4921,7 @@ impl ZargApp {
                         self.commit_ids.clear();
                         self.encrypted_commit_ids.clear();
                         self.commit_names.clear();
+                        self.commit_descriptions.clear();
                         self.selected_commit.clear();
                     }
                     self.archive.clone_from(&logical_path);
@@ -5385,6 +5408,7 @@ impl ZargApp {
                         ids,
                         encrypted,
                         names: commit_names(&commits),
+                        descriptions: commit_descriptions(&commits),
                     });
                     let _ = events_tx.send(UiEvent::SelectedCommit(String::new()));
                     let _ = events_tx.send(UiEvent::Loaded(Ok(toc)));
@@ -6170,6 +6194,7 @@ impl ZargApp {
         self.operation
             .encrypted_commit_ids
             .clone_from(&self.encrypted_commit_ids);
+        self.operation.commit_names.clone_from(&self.commit_names);
         if let Some(encrypted_commit_ids) = operation_encrypted_commit_ids {
             self.operation.encrypted_commit_ids = encrypted_commit_ids;
         }
@@ -6241,6 +6266,7 @@ impl ZargApp {
             OperationKind::JoinCommits | OperationKind::RemoveCommits
         ) {
             self.operation.commit_ids.clone_from(&self.commit_ids);
+            self.operation.commit_names.clone_from(&self.commit_names);
             self.operation.from_id = self.commit_ids.first().cloned().unwrap_or_default();
             self.operation.to_id = if kind == OperationKind::RemoveCommits {
                 self.operation.from_id.clone()
@@ -6251,9 +6277,11 @@ impl ZargApp {
         if kind == OperationKind::UndoCommits {
             self.operation.undo_commits = 1;
             self.operation.commit_ids.clone_from(&self.commit_ids);
+            self.operation.commit_names.clone_from(&self.commit_names);
         }
         if kind == OperationKind::ChangeCommits {
             self.operation.commit_ids.clone_from(&self.commit_ids);
+            self.operation.commit_names.clone_from(&self.commit_names);
             self.operation.from_id = self.commit_ids.first().cloned().unwrap_or_default();
             self.operation.to_id = self.commit_ids.last().cloned().unwrap_or_default();
             self.operation.details_commit_id = self.selected_commit.clone();
@@ -7773,15 +7801,22 @@ impl eframe::App for ZargApp {
                                         }
                                         let response =
                                             egui::ComboBox::from_id_salt("main_commit_selector")
-                                                .selected_text(&choice)
+                                                .selected_text(commit_display_label(
+                                                    &choice,
+                                                    &self.commit_names,
+                                                ))
                                                 .show_ui(ui, |ui| {
                                                     for id in &self.commit_ids {
+                                                        let label = commit_display_label(
+                                                            id,
+                                                            &self.commit_names,
+                                                        );
                                                         let response =
                                                     dialogs::operation::commit_selectable_option(
                                                         ui,
                                                         &self.icons,
                                                         id,
-                                                        id,
+                                                        &label,
                                                         choice == *id,
                                                         &self.encrypted_commit_ids,
                                                         &self.archive_passwords,
@@ -7791,8 +7826,10 @@ impl eframe::App for ZargApp {
                                                         }
                                                     }
                                                 });
-                                        if let Some(name) = self.commit_names.get(&choice) {
-                                            response.response.on_hover_text(name);
+                                        if let Some(description) =
+                                            self.commit_descriptions.get(&choice)
+                                        {
+                                            response.response.on_hover_text(description);
                                         }
                                     });
                                 });
@@ -9490,17 +9527,6 @@ fn valid_destination_path(value: &str) -> bool {
     }
 }
 
-fn selected_commit_label(selected: &str, commits: &[String]) -> String {
-    if selected.is_empty() {
-        return "Select commit".to_owned();
-    }
-    if commits.last().is_some_and(|last| last == selected) {
-        format!("Last commit ({selected})")
-    } else {
-        selected.to_owned()
-    }
-}
-
 fn commit_names(commits: &[operations::CommitInfo]) -> BTreeMap<String, String> {
     commits
         .iter()
@@ -9517,6 +9543,31 @@ fn commit_names(commits: &[operations::CommitInfo]) -> BTreeMap<String, String> 
                 })
         })
         .collect()
+}
+
+fn commit_descriptions(commits: &[operations::CommitInfo]) -> BTreeMap<String, String> {
+    commits
+        .iter()
+        .filter_map(|commit| {
+            commit
+                .description
+                .as_deref()
+                .filter(|description| !description.is_empty())
+                .map(|description| {
+                    (
+                        format!("{:08x}", u32::from_le_bytes(commit.id)),
+                        description.to_owned(),
+                    )
+                })
+        })
+        .collect()
+}
+
+fn commit_display_label(id: &str, names: &BTreeMap<String, String>) -> String {
+    match names.get(id) {
+        Some(name) => format!("{id} {name}"),
+        None => id.to_owned(),
+    }
 }
 
 fn join_range_is_valid(commits: &[String], from: &str, to: &str) -> bool {

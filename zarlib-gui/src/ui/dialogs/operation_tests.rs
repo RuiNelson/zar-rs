@@ -1,5 +1,22 @@
 use super::*;
 
+fn collect_text(shape: &egui::Shape, texts: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(text) => {
+            let label = text.galley.job.text.clone();
+            if !label.is_empty() {
+                texts.push(label);
+            }
+        }
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_text(shape, texts);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn run_frame(context: &egui::Context, render: impl FnMut(&mut egui::Ui)) {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -158,19 +175,39 @@ fn fields_cover_encryption_commit_range_and_details_states() {
 }
 
 #[test]
-fn extract_tabs_render_requested_fields_without_nested_sections() {
-    fn collect_text(shape: &egui::Shape, texts: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(text) => texts.push(text.galley.job.text.clone()),
-            egui::Shape::Vec(shapes) => {
-                for shape in shapes {
-                    collect_text(shape, texts);
-                }
-            }
-            _ => {}
-        }
-    }
+fn commit_combobox_options_expand_names_but_preserve_raw_commit_ids() {
+    let context = egui::Context::default();
+    let mut app = ZargApp::default();
+    app.operation = form(OperationKind::JoinCommits, "archive.zar");
+    app.operation.commit_names = std::collections::BTreeMap::from([
+        ("first".to_owned(), "release_1".to_owned()),
+        ("last".to_owned(), "release_2".to_owned()),
+    ]);
 
+    let output = context.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 300.0),
+            )),
+            ..Default::default()
+        },
+        |ui| app.render_operation_fields(ui, OperationKind::JoinCommits),
+    );
+    let mut texts = Vec::new();
+    for shape in &output.shapes {
+        collect_text(&shape.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+
+    assert!(texts.iter().any(|text| text == "first release_1"));
+    assert!(texts.iter().any(|text| text == "last release_2"));
+    assert_eq!(app.operation.from_id, "first");
+    assert_eq!(app.operation.to_id, "last");
+}
+
+#[test]
+fn extract_tabs_render_requested_fields_without_nested_sections() {
     let context = egui::Context::default();
     let mut app = ZargApp {
         operation: form(OperationKind::ExtractArchive, "archive.zar"),

@@ -4065,6 +4065,14 @@ fn commit_names_are_indexed_by_commit_id_and_omit_unnamed_commits() {
     commits[0].name = Some("release_1".to_owned());
     let id = format!("{:08x}", u32::from_le_bytes(commits[0].id));
     assert_eq!(commit_names(&commits).get(&id).unwrap(), "release_1");
+    let names = commit_names(&commits);
+    assert_eq!(commit_display_label(&id, &names), format!("{id} release_1"));
+    assert_eq!(commit_display_label("000000ff", &names), "000000ff");
+    commits[0].description = Some("Release snapshot".to_owned());
+    assert_eq!(
+        commit_descriptions(&commits).get(&id).unwrap(),
+        "Release snapshot"
+    );
 }
 
 #[test]
@@ -4087,12 +4095,19 @@ fn commit_selector_tracks_history_and_archive_changes() {
     app.show_operation(OperationKind::AddToArchive);
     app.operation.input_paths.push(second);
     app.operation.commit_name = "release_1".to_owned();
+    app.operation.commit_description = "Second snapshot".to_owned();
     click_add_archive_action(&mut app);
     wait_for_worker(&mut app);
     let second_id = app.commit_ids.last().unwrap().clone();
     assert_ne!(second_id, first_id);
     assert_eq!(app.selected_commit, second_id);
     assert_eq!(app.commit_names.get(&second_id).unwrap(), "release_1");
+    assert_eq!(
+        app.commit_descriptions.get(&second_id).unwrap(),
+        "Second snapshot"
+    );
+    let expanded_label = commit_display_label(&second_id, &app.commit_names);
+    assert_eq!(expanded_label, format!("{second_id} release_1"));
 
     app.select_commit(first_id.clone());
     wait_for_worker(&mut app);
