@@ -61,7 +61,7 @@ impl ZargApp {
 
         let viewport_id = egui::ViewportId::from_hash_of("settings-dialog");
         let size_key = "settings";
-        let size = self.dialog_size(size_key, [480.0, 360.0]);
+        let size = self.dialog_size(size_key, [520.0, 360.0]);
         let mut actual_size = None;
         let mut open = true;
         let mut selected_theme = self.theme_mode;

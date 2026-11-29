@@ -290,7 +290,7 @@ impl ZargApp {
         } else if kind == OperationKind::JoinCommits {
             [500.0, 290.0]
         } else if kind == OperationKind::RemoveCommits {
-            [440.0, 180.0]
+            [440.0, 190.0]
         } else if kind == OperationKind::ExtractArchive {
             [500.0, 230.0]
         } else if kind == OperationKind::UndoCommits {
@@ -1612,16 +1612,21 @@ impl ZargApp {
             ui.label(format!("Name: {}", name.as_deref().unwrap_or("Not set")));
             ui.add(
                 egui::TextEdit::singleline(&mut self.operation.commit_name)
+                    .id(egui::Id::unique("change-commit-details-name"))
+                    .desired_width(ui.available_width())
                     .hint_text("Empty removes the name"),
             );
             ui.label(format!(
                 "Description: {}",
                 description.as_deref().unwrap_or("Not set")
             ));
-            ui.add(
+            let description_height = ui.available_height().clamp(120.0, 190.0);
+            ui.add_sized(
+                [ui.available_width(), description_height],
                 egui::TextEdit::multiline(&mut self.operation.commit_description)
+                    .id(egui::Id::unique("change-commit-details-description"))
                     .char_limit(operations::COMMIT_DESCRIPTION_MAX_CHARS)
-                    .desired_rows(3)
+                    .desired_rows(7)
                     .hint_text("Empty removes the description"),
             );
             if !self.operation.valid_commit_name() {

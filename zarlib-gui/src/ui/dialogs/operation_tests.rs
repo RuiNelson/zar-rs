@@ -175,6 +175,50 @@ fn fields_cover_encryption_commit_range_and_details_states() {
 }
 
 #[test]
+fn change_commit_details_editors_expand_to_form_width_and_height() {
+    for (width, height) in [(600.0, 320.0), (800.0, 720.0)] {
+        let context = egui::Context::default();
+        let mut app = ZargApp {
+            operation: form(OperationKind::ChangeCommits, "archive.zar"),
+            ..Default::default()
+        };
+        app.operation.transform_action = 3;
+        app.operation.details_commit_id = "first".into();
+        app.operation.commit_details.insert(
+            "first".into(),
+            (Some("release_1".into()), Some("Existing notes".into())),
+        );
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, height),
+                )),
+                ..Default::default()
+            },
+            |ui| app.render_operation_fields(ui, OperationKind::ChangeCommits),
+        );
+        let name = context
+            .read_response(egui::Id::unique("change-commit-details-name"))
+            .expect("commit name editor response");
+        let description = context
+            .read_response(egui::Id::unique("change-commit-details-description"))
+            .expect("commit description editor response");
+        assert!(
+            name.rect.width() > width * 0.7,
+            "name editor should fill the row"
+        );
+        assert!(
+            description.rect.width() > width * 0.85,
+            "description editor should fill the form width"
+        );
+        assert!(description.rect.height() >= 120.0);
+        assert!(description.rect.height() <= 190.0);
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn commit_combobox_options_expand_names_but_preserve_raw_commit_ids() {
     let context = egui::Context::default();
     let mut app = ZargApp {
