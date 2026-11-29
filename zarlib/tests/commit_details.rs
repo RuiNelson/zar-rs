@@ -1,7 +1,8 @@
 use zarlib::operations::{
     AddInputOptions, CommitDetails, CommitDetailsUpdate, CommitField, CreateFilterOptions,
     CreateInputOptions, EncodingOptions, FilterSet, PasswordSet, add_archive_with_commit_details,
-    create_archive_with_commit_details, info_archive_with_passwords, update_commit_details,
+    create_archive_with_commit_details, info_archive_with_passwords,
+    join_archive_with_encoding_progress_and_commit_details, update_commit_details,
 };
 use zarlib::{ContentAead, EncryptionScope};
 
@@ -185,4 +186,70 @@ fn invalid_commit_details_do_not_change_archive() {
             0o600
         );
     }
+}
+
+#[test]
+fn joining_commits_sets_the_requested_commit_details() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("archive.zar");
+    let first = directory.path().join("first.txt");
+    let second = directory.path().join("second.txt");
+    std::fs::write(&first, b"first").unwrap();
+    create_archive_with_commit_details(
+        archive.to_str().unwrap(),
+        std::slice::from_ref(&first),
+        false,
+        EncodingOptions::default(),
+        None,
+        None,
+        CreateFilterOptions {
+            input: CreateInputOptions::default(),
+            filters: &FilterSet::default(),
+        },
+        CommitDetails {
+            name: Some("first"),
+            description: Some("first description"),
+        },
+    )
+    .unwrap();
+    std::fs::write(&second, b"second").unwrap();
+    add_archive_with_commit_details(
+        archive.to_str().unwrap(),
+        &[second],
+        EncodingOptions::default(),
+        None,
+        AddInputOptions::default(),
+        &FilterSet::default(),
+        None,
+        &PasswordSet::default(),
+        CommitDetails {
+            name: Some("second"),
+            description: Some("second description"),
+        },
+    )
+    .unwrap();
+
+    join_archive_with_encoding_progress_and_commit_details(
+        archive.to_str().unwrap(),
+        "00000001",
+        "00000002",
+        EncodingOptions::default(),
+        None,
+        &PasswordSet::default(),
+        CommitDetailsUpdate {
+            name: CommitField::Set("combined"),
+            description: CommitField::Set("combined description"),
+        },
+    )
+    .unwrap();
+
+    let commits =
+        info_archive_with_passwords(archive.to_str().unwrap(), false, &PasswordSet::default())
+            .unwrap();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].name.as_deref(), Some("combined"));
+    assert_eq!(
+        commits[0].description.as_deref(),
+        Some("combined description")
+    );
 }

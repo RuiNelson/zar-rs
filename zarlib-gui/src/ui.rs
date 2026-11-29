@@ -619,6 +619,9 @@ pub(super) struct OperationForm {
     from_id: String,
     to_id: String,
     join_output: String,
+    join_details_range: Option<(String, String)>,
+    join_prefill_name: String,
+    join_prefill_description: String,
     remove_commits_output: String,
     undo_commits: usize,
     transform_output: String,
@@ -667,6 +670,7 @@ pub(super) struct OperationForm {
     to: String,
     commit_ids: Vec<String>,
     commit_names: BTreeMap<String, String>,
+    commit_descriptions: BTreeMap<String, String>,
     encrypted_commit_ids: BTreeSet<String>,
     remove_text: String,
 }
@@ -748,6 +752,38 @@ impl OperationForm {
 
     fn valid_commit_description(&self) -> bool {
         self.commit_description.chars().count() <= 1024
+    }
+
+    fn refresh_join_details_prefill(&mut self) {
+        let range = (self.from_id.clone(), self.to_id.clone());
+        if self.join_details_range.as_ref() == Some(&range) {
+            return;
+        }
+
+        let name = self
+            .commit_names
+            .get(&self.from_id)
+            .cloned()
+            .unwrap_or_default();
+        let description = join_commit_descriptions(
+            &self.commit_ids,
+            &self.commit_descriptions,
+            &self.from_id,
+            &self.to_id,
+        );
+        if self.commit_name == self.join_prefill_name {
+            self.commit_name.clone_from(&name);
+        }
+        if self.commit_description == self.join_prefill_description {
+            self.commit_description.clone_from(&description);
+        }
+        self.join_prefill_name = name;
+        self.join_prefill_description = description;
+        self.join_details_range = Some(range);
+    }
+
+    fn valid_join_details(&self) -> bool {
+        self.valid_commit_name() && self.valid_commit_description()
     }
 
     fn has_commit_details_changes(&self) -> bool {
@@ -6298,12 +6334,18 @@ impl ZargApp {
         ) {
             self.operation.commit_ids.clone_from(&self.commit_ids);
             self.operation.commit_names.clone_from(&self.commit_names);
+            self.operation
+                .commit_descriptions
+                .clone_from(&self.commit_descriptions);
             self.operation.from_id = self.commit_ids.first().cloned().unwrap_or_default();
             self.operation.to_id = if kind == OperationKind::RemoveCommits {
                 self.operation.from_id.clone()
             } else {
                 self.commit_ids.last().cloned().unwrap_or_default()
             };
+            if kind == OperationKind::JoinCommits {
+                self.operation.refresh_join_details_prefill();
+            }
         }
         if kind == OperationKind::UndoCommits {
             self.operation.undo_commits = 1;
@@ -8680,8 +8722,16 @@ fn build_job(
         }
         OperationKind::JoinCommits => {
             let options = form.encoding()?;
+            if !form.valid_join_details() {
+                return Err(
+                    "Join commit name must be 1-64 ASCII letters, digits, underscores, or periods, and description cannot exceed 1024 characters."
+                        .into(),
+                );
+            }
             let from = form.from_id;
             let to = form.to_id;
+            let name = form.commit_name;
+            let description = form.commit_description;
             let output = form.join_output.trim().to_owned();
             Box::new(move || {
                 let temporary = if output.is_empty() {
@@ -8704,12 +8754,25 @@ fn build_job(
                     || archive.clone(),
                     |file| file.path().to_string_lossy().into_owned(),
                 );
-                operations::join_archive_with_encoding_progress(
+                operations::join_archive_with_encoding_progress_and_commit_details(
                     &target,
                     &from,
                     &to,
                     options,
                     Some(progress.as_ref()),
+                    &PasswordSet::default(),
+                    operations::CommitDetailsUpdate {
+                        name: if name.is_empty() {
+                            operations::CommitField::Remove
+                        } else {
+                            operations::CommitField::Set(&name)
+                        },
+                        description: if description.is_empty() {
+                            operations::CommitField::Remove
+                        } else {
+                            operations::CommitField::Set(&description)
+                        },
+                    },
                 )
                 .map_err(|error| error.to_string())?;
                 if let Some(temporary) = temporary {
@@ -9601,6 +9664,30 @@ fn commit_descriptions(commits: &[operations::CommitInfo]) -> BTreeMap<String, S
                 })
         })
         .collect()
+}
+
+fn join_commit_descriptions(
+    commit_ids: &[String],
+    descriptions: &BTreeMap<String, String>,
+    from: &str,
+    to: &str,
+) -> String {
+    let Some(first) = commit_ids.iter().position(|id| id == from) else {
+        return String::new();
+    };
+    let Some(last) = commit_ids.iter().position(|id| id == to) else {
+        return String::new();
+    };
+    if first > last {
+        return String::new();
+    }
+    commit_ids[first..=last]
+        .iter()
+        .filter_map(|id| descriptions.get(id))
+        .filter(|description| !description.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn commit_display_label(id: &str, names: &BTreeMap<String, String>) -> String {

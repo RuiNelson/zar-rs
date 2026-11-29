@@ -287,10 +287,9 @@ impl ZargApp {
             [440.0, 100.0]
         } else if kind == OperationKind::CustomMetadata {
             [440.0, 220.0]
-        } else if matches!(
-            kind,
-            OperationKind::JoinCommits | OperationKind::RemoveCommits
-        ) {
+        } else if kind == OperationKind::JoinCommits {
+            [500.0, 290.0]
+        } else if kind == OperationKind::RemoveCommits {
             [440.0, 180.0]
         } else if kind == OperationKind::ExtractArchive {
             [500.0, 230.0]
@@ -310,8 +309,10 @@ impl ZargApp {
         #[allow(clippy::if_same_then_else)]
         let size = if fixed_size {
             default_size
-        } else if kind == OperationKind::JoinCommits && saved_size == [440.0, 130.0] {
-            // Replace the previous default without discarding custom sizes.
+        } else if kind == OperationKind::JoinCommits
+            && matches!(saved_size, [440.0, 180.0] | [440.0, 200.0])
+        {
+            // Replace the previous defaults without discarding custom sizes.
             default_size
         } else if kind == OperationKind::CustomMetadata
             && matches!(saved_size, [440.0, 180.0] | [440.0, 210.0])
@@ -851,6 +852,7 @@ impl ZargApp {
                 {
                     self.operation.to_id = self.operation.from_id.clone();
                 }
+                self.operation.refresh_join_details_prefill();
                 Self::render_combo_row(ui, "Block size", |ui| {
                     egui::ComboBox::from_id_salt("join-block-size")
                         .selected_text(format!(
@@ -881,6 +883,33 @@ impl ZargApp {
                             }
                         });
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Commit name");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.operation.commit_name)
+                            .char_limit(64)
+                            .desired_width(ui.available_width()),
+                    );
+                });
+                if !self.operation.valid_commit_name() {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        "Name may contain only ASCII letters, digits, underscores, and periods.",
+                    );
+                }
+                ui.label("Description");
+                ui.add_sized(
+                    [ui.available_width(), 64.0],
+                    egui::TextEdit::multiline(&mut self.operation.commit_description)
+                        .char_limit(1024)
+                        .desired_rows(3),
+                );
+                if !self.operation.valid_commit_description() {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        "Description cannot exceed 1024 characters.",
+                    );
+                }
                 ui.horizontal(|ui| {
                     ui.label("Write to");
                     ui.allocate_ui_with_layout(
@@ -1886,11 +1915,13 @@ impl ZargApp {
                             || (!self.operation.password.is_empty()
                                 && self.operation.password == self.operation.password_confirm))
                 }
-                OperationKind::JoinCommits => join_range_is_valid(
-                    &self.operation.commit_ids,
-                    &self.operation.from_id,
-                    &self.operation.to_id,
-                ),
+                OperationKind::JoinCommits => {
+                    join_range_is_valid(
+                        &self.operation.commit_ids,
+                        &self.operation.from_id,
+                        &self.operation.to_id,
+                    ) && self.operation.valid_join_details()
+                }
                 _ => true,
             };
             let shortcut_enabled =

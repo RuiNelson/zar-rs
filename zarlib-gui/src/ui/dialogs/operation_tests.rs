@@ -207,6 +207,67 @@ fn commit_combobox_options_expand_names_but_preserve_raw_commit_ids() {
 }
 
 #[test]
+fn join_form_prefills_details_from_the_selected_commit_range() {
+    let mut app = ZargApp::default();
+    app.operation = form(OperationKind::JoinCommits, "archive.zar");
+    app.operation.commit_names = std::collections::BTreeMap::from([
+        ("first".to_owned(), "release_1".to_owned()),
+        ("middle".to_owned(), "release_2".to_owned()),
+    ]);
+    app.operation.commit_descriptions = std::collections::BTreeMap::from([
+        ("first".to_owned(), "First snapshot".to_owned()),
+        ("middle".to_owned(), "Second snapshot".to_owned()),
+        ("last".to_owned(), "Final snapshot".to_owned()),
+    ]);
+
+    app.operation.refresh_join_details_prefill();
+    assert_eq!(app.operation.commit_name, "release_1");
+    assert_eq!(
+        app.operation.commit_description,
+        "First snapshot\nSecond snapshot\nFinal snapshot"
+    );
+
+    app.operation.to_id = "middle".to_owned();
+    app.operation.refresh_join_details_prefill();
+    assert_eq!(
+        app.operation.commit_description,
+        "First snapshot\nSecond snapshot"
+    );
+
+    app.operation.commit_name = "manual_name".to_owned();
+    app.operation.commit_description = "Manually edited".to_owned();
+    app.operation.to_id = "last".to_owned();
+    app.operation.refresh_join_details_prefill();
+    assert_eq!(app.operation.commit_name, "manual_name");
+    assert_eq!(app.operation.commit_description, "Manually edited");
+
+    let output = egui::Context::default().run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 500.0),
+            )),
+            ..Default::default()
+        },
+        |ui| app.render_operation_fields(ui, OperationKind::JoinCommits),
+    );
+    let mut texts = Vec::new();
+    for shape in &output.shapes {
+        collect_text(&shape.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    assert!(texts.iter().any(|text| text == "Commit name"));
+    assert!(texts.iter().any(|text| text == "Description"));
+    let compression = texts
+        .iter()
+        .position(|text| text == "Compression level")
+        .unwrap();
+    let name = texts.iter().position(|text| text == "Commit name").unwrap();
+    let description = texts.iter().position(|text| text == "Description").unwrap();
+    assert!(compression < name && name < description);
+}
+
+#[test]
 fn extract_tabs_render_requested_fields_without_nested_sections() {
     let context = egui::Context::default();
     let mut app = ZargApp {

@@ -1,3 +1,5 @@
+use super::CommitDetailsUpdate;
+use super::commit_details::apply_update as apply_commit_details_update;
 use super::common::*;
 use super::info::group_size_metadata;
 use super::list::load_toc_through_with_passwords;
@@ -271,6 +273,7 @@ pub fn save_overlay_archive(
             passwords,
             encryption,
             true,
+            None,
         )?;
         let saved_commits = super::info::info_archive(assembled_path, false)?;
         saved_commits
@@ -350,7 +353,30 @@ pub fn join_archive_with_encryption(
     encryption: Option<(&[u8], ContentAead, EncryptionScope)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     join_archive_internal(
-        archive, from_id, to_id, options, progress, passwords, encryption, false,
+        archive, from_id, to_id, options, progress, passwords, encryption, false, None,
+    )
+}
+
+/// Joins commits and applies name/description fields to the resulting commit.
+pub fn join_archive_with_encoding_progress_and_commit_details(
+    archive: &str,
+    from_id: &str,
+    to_id: &str,
+    options: EncodingOptions,
+    progress: Option<&dyn Progress>,
+    passwords: &PasswordSet,
+    details: CommitDetailsUpdate<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    join_archive_internal(
+        archive,
+        from_id,
+        to_id,
+        options,
+        progress,
+        passwords,
+        None,
+        false,
+        Some(details),
     )
 }
 
@@ -364,6 +390,7 @@ fn join_archive_internal(
     passwords: &PasswordSet,
     encryption: Option<(&[u8], ContentAead, EncryptionScope)>,
     preserve_commit_details: bool,
+    details_update: Option<CommitDetailsUpdate<'_>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let encoding_warning = resolve_encoding_options(&mut options);
     if let (Some(progress), Some(warning)) = (progress, encoding_warning.as_deref()) {
@@ -730,6 +757,9 @@ fn join_archive_internal(
         if referenced_selected_ids.contains(&commit_header.commit_id) {
             historical_blocks.insert(commit_header.commit_id, blocks);
         }
+    }
+    if let Some(update) = details_update {
+        apply_commit_details_update(&mut commit_details, update)?;
     }
     let mut changes = Vec::new();
     let mut rewritten_paths = std::collections::HashSet::new();
