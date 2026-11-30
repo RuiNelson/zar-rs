@@ -91,7 +91,8 @@ skipping validation of unselected frames.
 **Info** shows archive size, compression, metadata, and per-commit details.
 Expand the cross-commit reference section to see which paths refer to data in
 other commits. The displayed information depends on which encrypted commits
-have been unlocked.
+have been unlocked. Commit headers show the ID, stored size, and—when present—
+the commit name.
 
 ### Custom metadata
 
@@ -119,6 +120,16 @@ An optional output path leaves the open archive unchanged.
 the range, compression settings, and optionally a separate output archive.
 The state at the end of the range is retained, but its intermediate history
 is discarded. Keep a separate backup when those states matter.
+
+### Diff commits
+
+**Tools > Diff commits** compares an inclusive range of commits in the saved
+archive. Select the start and end commits, then choose **Compare** to list added,
+removed, and changed paths, with old/new sizes where applicable. The summary
+reports each change count and the net size change across the comparison. Commit
+names appear in the selectors; remembered passwords are used to read encrypted
+headers. Equal start and end commits compare that commit with its predecessor,
+or with an empty snapshot when comparing the first commit.
 
 ### Remove commits
 
@@ -366,6 +377,10 @@ desktop entry.
   Tools → Remove commits. At least one commit must remain; removing commits
   can change the resulting history. When retained encrypted headers prevent
   validation, zarg reports a warning.
+- Compare an inclusive range with **Tools → Diff commits**. The dialog lists
+  added, removed, and changed paths and reports their net size change; comparing
+  a commit to itself shows its changes relative to its predecessor (or an empty
+  snapshot for the first commit).
 - Edit → Undo reverses unsaved session changes in action order, without
   removing saved commit history. Saving clears the undo history.
 - Encrypt, decrypt, or change encryption for commits through a unified dialog
