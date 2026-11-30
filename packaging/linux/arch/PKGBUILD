@@ -16,10 +16,10 @@ optdepends=(
   'python: install Thunar actions'
 )
 install=zar-rs.install
-_commit=e3909dd480578c5042e26d9e6ae46f063cdab090
+_commit=b2e6569877bac50ce59dafd4e0f1442018ebbc11
 source=("$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz")
 noextract=("$pkgname-$_commit.tar.gz")
-sha256sums=('25e01a8c70e47ca25322d0112af39c038070d656cb01f2336b1f955cbae28551')
+sha256sums=('4173a2edbdf0d8dad99a7b7824ebb62a02d7fd0b8c2e5d549eb4cc37c09c55ee')
 
 prepare() {
   bsdtar -xf "$srcdir/$pkgname-$_commit.tar.gz" -C "$srcdir" \
