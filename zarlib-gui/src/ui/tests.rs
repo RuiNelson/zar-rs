@@ -110,6 +110,9 @@ fn menu_navigation_changes_view_and_opens_dialogs() {
 
     let context = egui::Context::default();
     let mut app = ZargApp {
+        archive: "archive.zar".into(),
+        read_archive: "archive.zar".into(),
+        commit_ids: vec!["00000001".into(), "00000002".into()],
         entries: vec![
             ("first.txt".into(), EntryData::File(3)),
             ("second.txt".into(), EntryData::File(7)),
@@ -123,6 +126,7 @@ fn menu_navigation_changes_view_and_opens_dialogs() {
     assert!(texts.iter().any(|(text, _)| text == "Recent archives"));
     click(&context, &mut app, "New archive");
     assert_eq!(app.operation.kind, Some(OperationKind::NewArchive));
+    app.operation = OperationForm::default();
     click(&context, &mut app, "Edit");
     click(&context, &mut app, "Select all");
     assert_eq!(app.selected.len(), 2);
@@ -161,6 +165,28 @@ fn menu_navigation_changes_view_and_opens_dialogs() {
     click(&context, &mut app, "View");
     click(&context, &mut app, "Uncompressed size");
     assert_eq!(app.sort_by, SortBy::UncompressedSize);
+    click(&context, &mut app, "Tools");
+    let tools = frame(&context, &mut app, Vec::new());
+    let join_position = tools
+        .iter()
+        .find_map(|(text, position)| (text == "Join commits").then_some(*position))
+        .unwrap();
+    let diff_position = tools
+        .iter()
+        .find_map(|(text, position)| (text == "Diff commits").then_some(*position))
+        .unwrap();
+    assert!(diff_position.y > join_position.y);
+    click(&context, &mut app, "Diff commits");
+    assert!(app.diff_dialog.open);
+    assert!(
+        app.icons
+            .textures
+            .borrow()
+            .contains_key(&UiIcon::DiffCommits)
+    );
+    assert_eq!(app.diff_dialog.from_id, "00000001");
+    assert_eq!(app.diff_dialog.to_id, "00000002");
+    app.diff_dialog.open = false;
     click(&context, &mut app, "Tools");
     click(&context, &mut app, "Settings...");
     assert!(app.show_settings);

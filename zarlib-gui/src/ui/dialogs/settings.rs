@@ -40,8 +40,8 @@ impl SettingsTab {
 fn settings_dialog_icon() -> egui::IconData {
     static ICON: OnceLock<egui::IconData> = OnceLock::new();
     ICON.get_or_init(|| {
-        let icon = image::load_from_memory(include_bytes!("../../../assets/application-x-zar.png"))
-            .expect("embedded application icon must be a valid PNG")
+        let icon = image::load_from_memory(include_bytes!("../../../assets/zarg-config.png"))
+            .expect("embedded settings icon must be a valid PNG")
             .into_rgba8();
         let (width, height) = icon.dimensions();
         egui::IconData {

@@ -16,6 +16,7 @@ mod dialogs;
 use crate::settings::ExtractionChecksum;
 use dialogs::OperationKind;
 use dialogs::benchmark::BenchmarkState;
+use dialogs::diff::DiffDialog;
 use dialogs::find::FindState;
 
 fn native_drop_position(frame: &eframe::Frame, context: &egui::Context) -> Option<egui::Pos2> {
@@ -342,6 +343,7 @@ pub(crate) enum UiIcon {
     ViewCompact,
     ViewDetails,
     ViewStructured,
+    DiffCommits,
     GoUp,
     ClearInputs,
     Confirm,
@@ -442,6 +444,7 @@ pub(crate) fn icon_bytes(icon: UiIcon, theme: crate::settings::IconTheme) -> &'s
         UiIcon::ViewCompact => themed_icon!("actions/view-compact.png"),
         UiIcon::ViewDetails => themed_icon!("actions/view-details.png"),
         UiIcon::ViewStructured => themed_icon!("actions/view-structured.png"),
+        UiIcon::DiffCommits => themed_icon!("actions/commit-diff.png"),
         UiIcon::GoUp => themed_icon!("actions/go-up.png"),
         UiIcon::Confirm => themed_icon!("actions/dialog-ok.png"),
         UiIcon::ConfirmApply => themed_icon!("actions/dialog-ok-apply.png"),
@@ -1663,6 +1666,7 @@ pub struct ZargApp {
     info_passwords: BTreeMap<[u8; 4], String>,
     info_unlock_prompt: Option<ArchiveInfoUnlockPrompt>,
     benchmark: BenchmarkState,
+    diff_dialog: DiffDialog,
     find: FindState,
     pending_recent_archive: Option<String>,
     window_geometry: Option<crate::settings::WindowGeometry>,
@@ -1801,6 +1805,7 @@ impl Default for ZargApp {
             info_passwords: BTreeMap::new(),
             info_unlock_prompt: None,
             benchmark: BenchmarkState::default(),
+            diff_dialog: DiffDialog::default(),
             find: FindState::default(),
             pending_recent_archive: None,
             window_geometry: None,
@@ -5857,6 +5862,18 @@ impl ZargApp {
                     if icon_button(
                         ui,
                         &self.icons,
+                        UiIcon::DiffCommits,
+                        "Diff commits",
+                        self.can_diff_commits(),
+                    )
+                    .clicked()
+                    {
+                        self.open_diff_dialog();
+                        ui.close();
+                    }
+                    if icon_button(
+                        ui,
+                        &self.icons,
                         UiIcon::Remove,
                         "Remove commits",
                         !self.busy
@@ -8342,6 +8359,8 @@ impl eframe::App for ZargApp {
         self.poll_find(&context);
         self.render_find(&context);
         self.render_confirmation_dialog(&context);
+        self.poll_diff_dialog(&context);
+        self.render_diff_dialog(&context);
         self.render_unsaved_archive_dialog(&context);
         self.render_about_dialog(&context);
         self.render_operation_error_dialog(&context);

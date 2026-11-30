@@ -13,6 +13,19 @@ fn text_in_shape(shape: &egui::Shape, texts: &mut Vec<String>) {
 }
 
 #[test]
+fn settings_dialog_uses_the_configuration_icon() {
+    let expected = image::load_from_memory(include_bytes!("../../../assets/zarg-config.png"))
+        .expect("bundled settings icon must be valid")
+        .into_rgba8();
+    let (width, height) = expected.dimensions();
+    let icon = settings_dialog_icon();
+
+    assert_eq!(icon.width, width);
+    assert_eq!(icon.height, height);
+    assert_eq!(icon.rgba, expected.into_raw());
+}
+
+#[test]
 fn settings_tabs_show_only_their_own_fields_and_preserve_values() {
     let context = egui::Context::default();
     let mut app = ZargApp {
