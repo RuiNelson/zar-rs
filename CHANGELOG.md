@@ -5,10 +5,6 @@ until a version is released.
 
 ## Unreleased
 
-### Changed
-
-- Commit descriptions are limited to 8 lines of up to 128 characters each.
-
 ## 0.18.0 - 2026-11-28
 
 ### Added
@@ -18,6 +14,9 @@ until a version is released.
   Editing encrypted commits preserves their encryption and commit IDs.
 - Added commit snapshot diffing to zarlib, zarc, and the language bindings,
   including directional size changes and encrypted history support.
+- Added **Tools > Diff commits** to zarg for comparing an inclusive commit range.
+  The dialog lists added, removed, and changed paths and summarizes their net
+  size change; available passwords are used to read encrypted commit headers.
 
 ### Changed
 
@@ -27,6 +26,9 @@ until a version is released.
   or periods, and string values to 1024 characters.
 - Replaced the LGPL Crystal artwork with original, project-licensed glossy
   icons in zarg and zarmount, retaining the existing icon theme settings.
+- Commit descriptions are limited to 8 lines of up to 128 characters each.
+- Named commits in zarg's Archive Information dialog now include their name and
+  stored size in the collapsing-header label.
 
 ## 0.17.1 - 2026-11-28
 
