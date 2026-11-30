@@ -1,0 +1,13 @@
+cd zarlib
+cargo publish
+cd ../zarlib-cli
+cargo publish
+cd ../zarlib-gui
+cargo publish
+cd ../czarlib
+cargo publish
+cd ../zcopy
+cargo publish
+cd ../zarmcp
+cargo publish
+cd ..
