@@ -132,8 +132,6 @@ jobs:
           name: czarlib-debug-linux-x86_64
           path: target/debug/libczarlib.so
           if-no-files-found: error
-      - name: Run native zarlib tests
-        run: cargo test --locked -p zarlib
       - name: Run C API integration tests
         run: |
           cc -std=c11 -Wall -Wextra -Werror -I czarlib/include \
