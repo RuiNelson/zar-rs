@@ -11,55 +11,34 @@ The diagram shows the byte order for a two-commit archive. A one-commit
 archive ends after its first `this_header_offset`. Repeated commits use the
 same structure.
 
-```plantuml
-@startuml
-title Physical layout of a ZAR archive
-top to bottom direction
-skinparam shadowing false
-skinparam defaultTextAlignment center
-skinparam rectangle {
-  RoundCorner 6
-}
-
-rectangle "Container header (12 bytes)" as container #DCEEFF {
-  rectangle "Magic: ZAR0\n4 bytes" as magic
-  rectangle "first_header_offset\nu64, little-endian" as first_offset
-}
-
-rectangle "Commit 1" as commit1 #EAF7E8 {
-  rectangle "next_header_offset\nu64; 0 if no next commit" as next1
-  rectangle "Data section\n[data_section_size bytes]" as data1 #FFF2CC {
-    rectangle "Block frame 0" as block1
-    rectangle "Block frame 1" as block2
-    rectangle "..." as block_ellipsis
-  }
-  rectangle "Header frame\n[header_frame_size bytes]" as header1 #FCE4D6
-  rectangle "this_header_offset\nu64; points to this header frame" as this1
-}
-
-rectangle "Commit 2 and later commits (same layout)" as commit2 #EAF7E8 {
-  rectangle "next_header_offset\nu64; 0 for final commit" as next2
-  rectangle "Data section\n[block frames]" as data2 #FFF2CC
-  rectangle "Header frame\n[header_frame_size bytes]" as header2 #FCE4D6
-  rectangle "this_header_offset\nu64; final value is at end of file" as this2
-}
-
-container -down-> header1 : first_header_offset
-header1 -down-> header2 : next_header_offset from Commit 1
-header2 -down-> this2 : final seek-to-last trailer
-
-note right of next1
-This link field is physically before the commit data section.
-Its value is the absolute byte offset of the next commit's
-header frame, or zero when this is the last commit.
-end note
-
-note right of this1
-The trailing offset repeats the absolute position of this
-commit's header frame. For the last commit it is at EOF - 8,
-so readers can locate the last header without scanning the chain.
-end note
-@enduml
+```mermaid
+flowchart TD
+  subgraph container["Container header (12 bytes)"]
+    magic["Magic: ZAR0<br/>4 bytes"] --> first_offset["first_header_offset<br/>u64, little-endian"]
+  end
+  subgraph commit1["Commit 1"]
+    next1["next_header_offset<br/>u64; 0 if no next commit"]
+    subgraph data1["Data section (data_section_size bytes)"]
+      block1["Block frame 0"] --> block2["Block frame 1"] --> block_ellipsis["..."]
+    end
+    header1["Header frame<br/>header_frame_size bytes"]
+    this1["this_header_offset<br/>u64; points to this header frame"]
+    next1 --> block1
+    block_ellipsis --> header1 --> this1
+  end
+  subgraph commit2["Commit 2 and later commits (same layout)"]
+    next2["next_header_offset<br/>u64; 0 for final commit"]
+    data2["Data section<br/>block frames"]
+    header2["Header frame<br/>header_frame_size bytes"]
+    this2["this_header_offset<br/>u64; final value is at end of file"]
+    next2 --> data2 --> header2 --> this2
+  end
+  first_offset --> next1
+  this1 --> next2
+  first_offset -. "points to" .-> header1
+  next1 -. "points to next header, or zero" .-> header2
+  this1 -. "points to" .-> header1
+  this2 -. "points to; located at EOF - 8" .-> header2
 ```
 
 ## Header frame
@@ -68,38 +47,15 @@ Each header frame begins at the offset named by the container or a commit
 link. Its fixed fields are followed by the encryption descriptor and the
 compressed (and, when configured, encrypted) logical-header payload.
 
-```plantuml
-@startuml
-title Header frame layout
-left to right direction
-skinparam shadowing false
-skinparam defaultTextAlignment center
-
-rectangle "Commit header\n22 bytes" as commit_header #DCEEFF
-rectangle "compressed_header_len\nu32" as compressed_len
-rectangle "header_checksum\nxxHash3, u64" as header_checksum
-rectangle "encryption_descriptor_len\nu32" as descriptor_len
-rectangle "Encryption descriptor\nvariable length" as descriptor #EAF7E8
-rectangle "Header payload\ncompressed; optionally encrypted" as payload #FCE4D6
-
-commit_header --> compressed_len
-compressed_len --> header_checksum
-header_checksum --> descriptor_len
-descriptor_len --> descriptor
-descriptor --> payload
-
-note bottom of commit_header
-ZCMT magic (4), framing version (1), flags (1),
-commit ID (4), data_section_size (u64),
-header_frame_size (u32). Integer fields are little-endian.
-end note
-
-note bottom of payload
-Decompressed payload is the project logical header:
-ZHDR magic, versioned TOC changes, local block references,
-optional block-size and archive metadata, and optional entry metadata.
-end note
-@enduml
+```mermaid
+flowchart LR
+  commit_header["Commit header<br/>22 bytes"] --> compressed_len["compressed_header_len<br/>u32"]
+  compressed_len --> header_checksum["header_checksum<br/>xxHash3, u64"]
+  header_checksum --> descriptor_len["encryption_descriptor_len<br/>u32"]
+  descriptor_len --> descriptor["Encryption descriptor<br/>variable length"]
+  descriptor --> payload["Header payload<br/>compressed; optionally encrypted"]
+  commit_header -.- header_note["ZCMT magic (4), framing version (1), flags (1),<br/>commit ID (4), data_section_size (u64), header_frame_size (u32).<br/>Integer fields are little-endian."]
+  payload -.- payload_note["Decompressed logical header: ZHDR magic, versioned TOC changes,<br/>local block references, optional block-size and archive metadata,<br/>and optional entry metadata."]
 ```
 
 Entry metadata can contain an optional signed Unix timestamp in milliseconds
@@ -139,39 +95,16 @@ header refers to one or more block indices in that commit, or in its earlier
 source commit when a version 10 source marker is present. Blocks may
 be compressed or stored uncompressed; encrypted blocks carry a nonce.
 
-```plantuml
-@startuml
-title Data block frame layout
-left to right direction
-skinparam shadowing false
-skinparam defaultTextAlignment center
-
-rectangle "payload_size\nu32" as payload_size
-rectangle "flags\nu16" as flags
-rectangle "reserved\nu16; must be zero" as reserved
-rectangle "block_index\nu32" as block_index
-rectangle "nonce\n12 bytes, only when flag is set" as nonce #EAF7E8
-rectangle "payload_checksum\nxxHash3, u64" as checksum
-rectangle "payload\nvariable length" as payload #FCE4D6
-
-payload_size --> flags
-flags --> reserved
-reserved --> block_index
-block_index --> nonce
-nonce --> checksum
-checksum --> payload
-
-note bottom of flags
-Flags identify encrypted, nonce-present, and stored-uncompressed
-payloads. Integer fields are little-endian.
-end note
-
-note bottom of payload
-File bytes are split into blocks. A block is compressed when that
-reduces its size (unless the file type skips compression), then
-encrypted when the commit descriptor enables data encryption.
-end note
-@enduml
+```mermaid
+flowchart LR
+  payload_size["payload_size<br/>u32"] --> flags["flags<br/>u16"]
+  flags --> reserved["reserved<br/>u16; must be zero"]
+  reserved --> block_index["block_index<br/>u32"]
+  block_index --> nonce["nonce<br/>12 bytes, only when flag is set"]
+  nonce --> checksum["payload_checksum<br/>xxHash3, u64"]
+  checksum --> payload["payload<br/>variable length"]
+  flags -.- flags_note["Flags identify encrypted, nonce-present, and stored-uncompressed payloads.<br/>Integer fields are little-endian."]
+  payload -.- payload_note["File bytes are split into blocks. A block is compressed when that reduces its size<br/>(unless the file type skips compression), then encrypted when enabled by the commit descriptor."]
 ```
 
 ## Reading the structure
