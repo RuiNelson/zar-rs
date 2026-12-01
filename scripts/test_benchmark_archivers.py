@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, patch
+from urllib.parse import unquote
 
 import pytest
 
@@ -125,6 +127,19 @@ def test_main_exits_nonzero_after_failed_benchmarks(monkeypatch) -> None:
         assert benchmark_archivers.main() == 1
 
 
+def test_main_reports_invalid_output(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        benchmark_archivers.sys, "argv",
+        ["benchmark_archivers.py", "--no-install", "--output", "file"],
+    )
+    with patch.multiple(
+        benchmark_archivers, require_tools=DEFAULT, run_benchmarks=DEFAULT,
+    ) as mocks:
+        mocks["run_benchmarks"].side_effect = FileExistsError("output is a file")
+        assert benchmark_archivers.main() == 1
+    assert "output is a file" in capsys.readouterr().err
+
+
 def test_main_passes_selected_dataset(monkeypatch) -> None:
     monkeypatch.setattr(
         benchmark_archivers.sys,
@@ -141,8 +156,61 @@ def test_main_passes_selected_dataset(monkeypatch) -> None:
         assert benchmark_archivers.main() == 0
 
     mocks["run_benchmarks"].assert_called_once_with(
-        {"tar": "tar"}, "cargo", "both", False, "icons"
+        {"tar": "tar"}, "cargo", "both", False, ["icons"], None, None, None
     )
+
+
+def test_main_passes_multiple_selections_and_iterations(monkeypatch) -> None:
+    monkeypatch.setattr(
+        benchmark_archivers.sys,
+        "argv",
+        [
+            "benchmark_archivers.py", "--no-install",
+            "--archiver", "zarlib", "tar.gz", "--archiver", "7z",
+            "--dataset", "icons", "--testdata", "duplicates", "small_archive",
+            "--iterations", "3", "--mode", "hot", "--output", "benchmark results",
+        ],
+    )
+    with patch.multiple(
+        benchmark_archivers, require_tools=DEFAULT, run_benchmarks=DEFAULT,
+    ) as mocks:
+        mocks["require_tools"].return_value = {"cargo": "cargo"}
+        assert benchmark_archivers.main() == 0
+    mocks["require_tools"].assert_called_once_with(["zarlib", "tar.gz", "7z"])
+    mocks["run_benchmarks"].assert_called_once_with(
+        {"cargo": "cargo"}, "cargo", "hot", False,
+        ["icons", "duplicates", "small_archive"], ["zarlib", "tar.gz", "7z"], 3,
+        Path("benchmark results"),
+    )
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc"])
+def test_main_rejects_invalid_iterations_before_setup(monkeypatch, value) -> None:
+    monkeypatch.setattr(
+        benchmark_archivers.sys, "argv",
+        ["benchmark_archivers.py", "--iterations", value],
+    )
+    with patch.multiple(
+        benchmark_archivers, install_missing_tools=DEFAULT, require_tools=DEFAULT,
+    ) as mocks:
+        with pytest.raises(SystemExit) as error:
+            benchmark_archivers.main()
+    assert error.value.code == 2
+    mocks["install_missing_tools"].assert_not_called()
+    mocks["require_tools"].assert_not_called()
+
+
+def test_only_selected_archiver_tools_are_required(monkeypatch) -> None:
+    monkeypatch.setattr(
+        benchmark_archivers.shutil, "which",
+        lambda name: "/bin/cargo" if name == "cargo" else None,
+    )
+    assert benchmark_archivers.require_tools(["zarlib"]) == {"cargo": "/bin/cargo"}
+    with pytest.raises(RuntimeError, match="7z"):
+        benchmark_archivers.require_tools(["7z"])
+    with patch.object(benchmark_archivers.subprocess, "run") as run:
+        benchmark_archivers.install_missing_tools(["zarlib"])
+    run.assert_not_called()
 
 
 @pytest.fixture
@@ -316,6 +384,99 @@ def test_benchmark_progress_counts_enabled_runs(
     assert "zarlib (encrypted=True" in output
     results = benchmark_runner["write_report"].call_args.args[0]
     assert any(item["method"] == "zarlib" and item["encrypted"] for item in results)
+
+
+def test_selected_archiver_iterations_apply_to_all_cache_modes(benchmark_runner, tmp_path, capsys) -> None:
+    benchmark_runner["resolve_cache_modes"].return_value = (["hot", "cold"], None)
+    assert benchmark_archivers.run_benchmarks(
+        {"cargo": "cargo"}, "cargo", archivers=["zarlib"], iterations=3,
+    )
+    assert benchmark_runner["compress_zarlib"].call_count == 12
+    benchmark_runner["compress_7z"].assert_not_called()
+    benchmark_runner["compress_tar"].assert_not_called()
+    benchmark_runner["seven_zip_supports_zstd"].assert_not_called()
+    results = benchmark_runner["write_report"].call_args.args[0]
+    assert {(item["method"], item["cache"]) for item in results} == {
+        ("zarlib", "hot"), ("zarlib", "cold"),
+    }
+    assert "Running 12 benchmark runs." in capsys.readouterr().out
+    assert benchmark_runner["write_report"].call_args.kwargs["iterations"] == 3
+    report = next(tmp_path.glob("*report*.md")).read_text(encoding="utf-8")
+    assert "measured 3 times per configuration" in report
+
+
+def test_custom_output_contains_reports_charts_and_valid_links(
+    benchmark_runner, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(benchmark_archivers, "TESTDATA", tmp_path / "source data")
+    monkeypatch.setattr(
+        benchmark_archivers, "DATASETS", (("icons", ()), ("duplicates", ()))
+    )
+    output_dir = tmp_path / "benchmark results" / "nested"
+
+    assert benchmark_archivers.run_benchmarks(
+        {"cargo": "cargo"}, "cargo", archivers=["zarlib"], iterations=1,
+        output_dir=output_dir,
+    )
+
+    assert benchmark_runner["write_report"].call_count == 2
+    for dataset in ("icons", "duplicates"):
+        report_path, chart_path = benchmark_archivers.benchmark_result_paths(
+            dataset, "CPU", output_dir
+        )
+        report = report_path.read_text(encoding="utf-8")
+        assert chart_path.is_file()
+        assert f"(./{chart_path.name})" in report
+        match = re.search(rf"Source: \[`{dataset}\.zar`\]\(([^)]+)\)", report)
+        assert match is not None
+        assert "%20" in match.group(1)
+        assert (report_path.parent / unquote(match.group(1))).resolve() == (
+            benchmark_archivers.TESTDATA / f"{dataset}.zar"
+        ).resolve()
+
+
+def test_custom_output_uses_file_uri_when_relative_path_is_unavailable(
+    benchmark_runner, tmp_path
+) -> None:
+    output_dir = tmp_path / "reports"
+    with patch.object(benchmark_archivers, "relpath", side_effect=ValueError):
+        assert benchmark_archivers.run_benchmarks(
+            {"cargo": "cargo"}, "cargo", dataset_name=benchmark_archivers.SOURCE_NAME,
+            archivers=["zarlib"], iterations=1, output_dir=output_dir,
+        )
+    report_path, _ = benchmark_archivers.benchmark_result_paths(
+        benchmark_archivers.SOURCE_NAME, "CPU", output_dir
+    )
+    source = benchmark_archivers.TESTDATA / f"{benchmark_archivers.SOURCE_NAME}.zar"
+    assert f"]({source.resolve().as_uri()})" in report_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "scratch_name", ["ARCHIVE_DIR", "EXTRACTION_DIR", "DATASET_DIR", "BENCHMARK_CACHE_DIR"]
+)
+def test_rejects_output_inside_scratch_directories(benchmark_runner, scratch_name) -> None:
+    output_dir = getattr(benchmark_archivers, scratch_name) / "reports"
+    with pytest.raises(ValueError, match="output cannot be inside scratch directory"):
+        benchmark_archivers.run_benchmarks({}, "cargo", output_dir=output_dir)
+    benchmark_runner["build_zarc"].assert_not_called()
+    assert not output_dir.exists()
+
+
+def test_rejects_output_that_is_a_file(benchmark_runner, tmp_path) -> None:
+    output = tmp_path / "file"
+    output.write_text("unchanged", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        benchmark_archivers.run_benchmarks({}, "cargo", output_dir=output)
+    assert output.read_text(encoding="utf-8") == "unchanged"
+    benchmark_runner["build_zarc"].assert_not_called()
+
+
+def test_explicit_unsupported_7z_zstd_is_reported(benchmark_runner) -> None:
+    with pytest.raises(RuntimeError, match="7z-zstd.*Zstandard"):
+        benchmark_archivers.run_benchmarks(
+            {"cargo": "cargo", "7z": "7z"}, "cargo", archivers=["7z-zstd"],
+        )
+    benchmark_runner["compress_7z"].assert_not_called()
 
 
 def test_benchmarks_resume_after_interruption(benchmark_runner, monkeypatch, capsys) -> None:
@@ -569,6 +730,33 @@ def test_run_benchmarks_only_prepares_selected_dataset_and_preserves_other_cache
     )
     assert not selected_cache.exists()
     assert other_cache.read_text(encoding="utf-8") == "other"
+
+
+def test_multiple_selections_preserve_unselected_cached_runs(benchmark_runner, monkeypatch) -> None:
+    monkeypatch.setattr(
+        benchmark_archivers, "DATASETS", tuple(benchmark_archivers.DATASET_PARTIAL_FILES.items()),
+    )
+    cache = benchmark_archivers.BENCHMARK_CACHE_DIR
+    cache.mkdir()
+    filenames = [
+        "001-icons-zarlib-plain-hot-run-1.json",
+        "002-duplicates-zarlib-encrypted-hot-run-1.json",
+        "003-icons-7z-plain-hot-run-1.json",
+        "004-icons-zarlib-plain-hot-run-2.json",
+        "005-linux-4.0.1-zarlib-plain-hot-run-1.json",
+    ]
+    for name in filenames:
+        (cache / name).write_text(name, encoding="utf-8")
+    with patch.object(benchmark_archivers, "_run_benchmark_dataset", return_value=True) as run:
+        assert benchmark_archivers.run_benchmarks(
+            {"cargo": "cargo"}, "cargo", mode="hot",
+            dataset_name=["icons", "duplicates"], archivers=["zarlib"], iterations=1,
+        )
+    assert [call.args[1] for call in benchmark_runner["ensure_dataset_source"].call_args_list] == [
+        "icons", "duplicates",
+    ]
+    assert all(call.kwargs["archivers"] == ["zarlib"] for call in run.call_args_list)
+    assert {path.name for path in cache.iterdir()} == set(filenames[2:])
 
 
 def test_verification_failure_still_stops_benchmarks(benchmark_runner) -> None:
@@ -943,6 +1131,7 @@ def test_benchmark_result_paths_put_dataset_after_postfix(tmp_path, monkeypatch)
 
     assert report_path.name == "report-core-i7-gh-duplicates.md"
     assert chart_path.name == "chart-core-i7-gh-duplicates.svg"
+    assert report_path.parent == chart_path.parent == tmp_path
 
 
 def test_benchmark_result_paths_include_linux_4_0_1_dataset(

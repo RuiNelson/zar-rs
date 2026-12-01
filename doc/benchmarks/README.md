@@ -76,12 +76,13 @@ Install the runner's Python dependencies in your chosen environment:
 python -m pip install psutil scandir-rs
 ```
 
-The runner needs `cargo`, `tar`, and 7-Zip (`7z`, `7zz`, or `7za`); it also
-requires `zip` and `unzip` outside Windows. `openssl` enables the encrypted
-tar and tar.gz cases. GNU tar's gzip support also needs `gzip`. With the
-default options the script attempts to install missing external tools using a
-supported system package manager, potentially requesting elevated privileges.
-Install the tools yourself and pass `--no-install` to avoid that behavior.
+The runner always needs `cargo` to build `zarc`. A full comparison also needs
+`tar` and 7-Zip (`7z`, `7zz`, or `7za`), and `zip` and `unzip` outside Windows.
+`openssl` enables the encrypted tar and tar.gz cases; tar.gz also needs `gzip`.
+When archivers are selected, only their tools are required. The script attempts
+to install missing tools for the selected archivers using a supported system
+package manager, potentially requesting elevated privileges. Install the tools
+yourself and pass `--no-install` to avoid that behavior.
 
 ```sh
 # Hot-cache comparison; no administrator privileges or automatic installs.
@@ -90,24 +91,38 @@ python scripts/benchmark_archivers.py --mode hot --no-install
 # Run just one packaged dataset.
 python scripts/benchmark_archivers.py --dataset icons --mode hot --no-install
 
+# Compare selected archivers and datasets with three repetitions each.
+python scripts/benchmark_archivers.py --archivers zarlib tar.gz --dataset icons duplicates --iterations 3 --mode hot --no-install
+
+# Write reports and charts to a chosen directory.
+python scripts/benchmark_archivers.py --output "benchmark results" --mode hot --no-install
+
 # Available cache modes and other options.
 python scripts/benchmark_archivers.py --help
 ```
 
 By default, the script builds the release `zarc` binary, then validates and
 extracts all five packaged ZAR datasets under `testresults/datasets/`. Use
-`--dataset` to select one dataset: `linux-4.0.1`, `linux-6.1.1`, `duplicates`,
-`icons`, or `small_archive`. Only the selected dataset is prepared and
-benchmarked. Missing archives or Git LFS pointer files are downloaded into
+`--dataset` (or `--testdata`) to select one or more datasets: `linux-4.0.1`,
+`linux-6.1.1`, `duplicates`, `icons`, or `small_archive`. Only selected
+datasets are prepared and benchmarked. Missing archives or Git LFS pointer files are downloaded into
 `testdata/`; existing extracted trees are reused when their source archive
 hash matches.
 It measures ZAR, ZIP, 7z/LZMA2, tar, and tar.gz, plus 7z/Zstandard when
-supported; unavailable optional cases are skipped. It runs both unencrypted
+supported; unavailable optional cases are skipped. `--archiver` (or
+`--archivers`) selects from `zarlib`, `zip`, `7z`, `7z-zstd`, `tar`, and
+`tar.gz`. Both selectors accept multiple names or can be repeated. Explicitly
+selecting `7z-zstd` requires a 7-Zip build with Zstandard support. It runs both unencrypted
 and encrypted configurations where supported. The script does not accept a
 custom input path. The precompiled Linux 6.1.1 dataset includes build outputs
 and does not require a local kernel build. The runner produces a separate
 report and chart for each selected dataset. 7-Zip receives a temporary random
 password on its command line.
+
+Use `--output DIR` to write the Markdown reports and SVG charts to a different
+directory, which is created if needed. The default is `doc/benchmarks/`.
+This does not relocate datasets, temporary archives, or the benchmark cache;
+the output directory cannot be inside those scratch directories.
 
 Console progress includes the current benchmark run and total, compression,
 full and selected-file extraction, verification, and the completed percentage.
@@ -140,14 +155,14 @@ fresh benchmark.
 Cache writes are outside timed operations. If execution stops before all reports
 are generated, completed results remain available. Once all reports and charts
 for the invocation are written, its cache entries are cleared, including when a
-report records failed cases. A normal run clears the whole cache; a `--dataset`
-run clears only that dataset's entries and preserves cached results for the
-other datasets.
+report records failed cases. A default full run clears the whole cache.
+When datasets, archivers, cache modes, or iteration counts are selected, only
+the selected run entries are cleared; other cached results are preserved.
 
 **Before running:** save anything important elsewhere. The runner empties
 the extraction output in `testresults/` repeatedly, deletes and recreates
 `testdata/benchmark-archives/`, and overwrites the report and chart for the
-detected OS, architecture, CPU, and dataset under `doc/benchmarks/`. The source
+detected OS, architecture, CPU, and dataset in the output directory. The source
 archives remain in `testdata/` and extracted datasets in `testresults/datasets/`;
 generated archives and temporary key material are removed at the end. Allow
 enough disk space for both source trees, kernel build outputs, archives,
@@ -163,7 +178,9 @@ skipped with a warning if privileges or support are unavailable; cold-only
 mode fails if no cache mode is available. Clearing caches affects the whole
 machine, not just this benchmark.
 
-Hot configurations are measured twice and cold configurations once; the
+By default, hot configurations are measured twice and cold configurations
+once. `--iterations N` overrides both with a positive number of repetitions per
+configuration; the
 report gives minimum and maximum times, not statistical averages. It includes
 archive size, compression and full extraction time and throughput, extraction
 of three selected files, temporary space, sampled system-wide CPU utilisation,

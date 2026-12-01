@@ -33,7 +33,9 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from os.path import relpath
 from pathlib import Path
+from urllib.parse import quote
 
 import scandir_rs
 
@@ -110,6 +112,7 @@ DATASET_PARTIAL_FILES = {
     KERNEL_NAME: KERNEL_PARTIAL_FILES,
 }
 DATASETS = tuple(DATASET_PARTIAL_FILES.items())
+ARCHIVERS = ("zarlib", "zip", "7z", "7z-zstd", "tar", "tar.gz")
 DATASET_DESCRIPTIONS = {
     "small_archive": "small Linux source tree from a ZAR archive",
     "icons": "icon collection from a ZAR archive",
@@ -591,7 +594,7 @@ _PACKAGE_MANAGERS: dict[str, tuple[list[str], dict[str, list[str]]]] = {
 }
 
 
-def install_missing_tools() -> None:
+def install_missing_tools(archivers: list[str] | None = None) -> None:
     """Best-effort installation of missing archive tools."""
     present = {
         "openssl": shutil.which("openssl"),
@@ -600,7 +603,15 @@ def install_missing_tools() -> None:
         "7z": _find_7z(),
         "tar": shutil.which("tar"),
     }
-    missing = [name for name, path in present.items() if not path]
+    selected = set(ARCHIVERS if archivers is None else archivers)
+    needed = set()
+    if "zip" in selected:
+        needed.update(("zip", "unzip"))
+    if selected & {"7z", "7z-zstd"}:
+        needed.add("7z")
+    if selected & {"tar", "tar.gz"}:
+        needed.update(("tar", "openssl"))
+    missing = [name for name, path in present.items() if name in needed and not path]
     if not missing:
         return
     print(f"Missing tools: {', '.join(missing)}; trying to install them...")
@@ -650,21 +661,22 @@ def install_missing_tools() -> None:
     # require_tools() reports whatever is still missing.
 
 
-def require_tools() -> dict[str, str]:
+def require_tools(archivers: list[str] | None = None) -> dict[str, str]:
     print("Checking required tools...")
+    selected = set(ARCHIVERS if archivers is None else archivers)
     tools: dict[str, str] = {}
     missing: list[str] = []
     for name in ("cargo", "tar"):
         found = shutil.which(name)
         if found:
             tools[name] = found
-        else:
+        elif name == "cargo" or selected & {"tar", "tar.gz"}:
             missing.append(name)
 
     openssl = shutil.which("openssl")
     if openssl:
         tools["openssl"] = openssl
-    else:
+    elif selected & {"tar", "tar.gz"}:
         print(
             "warning: openssl not found; skipping encrypted tar/tar.gz benchmarks",
             file=sys.stderr,
@@ -684,20 +696,24 @@ def require_tools() -> dict[str, str]:
                 break
     if seven_zip:
         tools["7z"] = seven_zip
-    else:
+    elif selected & {"7z", "7z-zstd"}:
         missing.append("7z")
 
     # GNU tar runs the external gzip program for tar.gz archives.
     gzip = shutil.which("gzip")
     if gzip:
         tools["gzip"] = gzip
+    elif archivers is not None and "tar.gz" in selected:
+        missing.append("gzip")
 
     # Info-ZIP is rarely installed on Windows; the zip format is skipped there.
     for name in ("zip", "unzip"):
         found = shutil.which(name)
         if found:
             tools[name] = found
-        elif os.name != "nt":
+        elif "zip" not in selected:
+            continue
+        elif os.name != "nt" or archivers is not None:
             missing.append(name)
         else:
             print(
@@ -1872,12 +1888,17 @@ def benchmark_result_postfix(cpu_model: str, github_actions: bool | None = None)
     return f"{cpu_postfix}-gh" if github_actions else cpu_postfix
 
 
-def benchmark_result_paths(dataset_name: str, cpu_model: str) -> tuple[Path, Path]:
+def benchmark_result_paths(
+    dataset_name: str, cpu_model: str, output_dir: Path | None = None
+) -> tuple[Path, Path]:
     postfix = f"{benchmark_result_postfix(cpu_model)}-{dataset_name}"
     report_path = REPORT_PATH.with_name(
         f"{REPORT_PATH.stem}{postfix}{REPORT_PATH.suffix}"
     )
     chart_path = CHART_PATH.with_name(f"{CHART_PATH.stem}{postfix}{CHART_PATH.suffix}")
+    if output_dir is not None:
+        report_path = output_dir / report_path.name
+        chart_path = output_dir / chart_path.name
     return report_path, chart_path
 
 
@@ -1890,10 +1911,22 @@ def write_report(
     notes: list[str],
     dataset_name: str = SOURCE_NAME,
     partial_files: tuple[str, ...] = PARTIAL_FILES,
+    iterations: int | None = None,
+    output_dir: Path | None = None,
 ) -> tuple[Path, Path]:
-    BENCHMARKS_DIR.mkdir(parents=True, exist_ok=True)
     hardware = collect_benchmark_hardware()
-    report_path, chart_path = benchmark_result_paths(dataset_name, hardware.cpu_model)
+    report_path, chart_path = benchmark_result_paths(
+        dataset_name, hardware.cpu_model, output_dir
+    )
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    chart_path.parent.mkdir(parents=True, exist_ok=True)
+    source_archive = (TESTDATA / f"{dataset_name}.zar").resolve()
+    try:
+        source_link = quote(
+            Path(relpath(source_archive, report_path.parent.resolve())).as_posix()
+        )
+    except ValueError:
+        source_link = source_archive.as_uri()
     chart_path.write_text(svg_chart(results, source_bytes, hardware), encoding="utf-8")
     timestamp = dt.datetime.now(dt.UTC).astimezone().isoformat(timespec="seconds")
     logical_cores = os.cpu_count() or "unknown"
@@ -1987,14 +2020,23 @@ def write_report(
         for item in results
         if item["method"] == "zarlib" and not item.get("failures")
     ]
-    collision_note = (
-        f"During its {len(zarlib_renames)} extraction run(s), `zarlib` renamed "
-        f"{sum(zarlib_renames)} path(s) total"
-    )
-    if zarlib_renames and len(set(zarlib_renames)) == 1:
-        collision_note += f" ({zarlib_renames[0]} per run)"
-    collision_note += " due to case-folded collisions; generated suffixes are normalized only for comparison."
+    collision_note = ""
+    if zarlib_renames:
+        collision_note = (
+            f"During its {len(zarlib_renames)} extraction run(s), `zarlib` renamed "
+            f"{sum(zarlib_renames)} path(s) total"
+        )
+        if len(set(zarlib_renames)) == 1:
+            collision_note += f" ({zarlib_renames[0]} per run)"
+        collision_note += " due to case-folded collisions; generated suffixes are normalized only for comparison."
     dataset_description = DATASET_DESCRIPTIONS[dataset_name]
+    repetitions = (
+        f"Compression and extraction are measured "
+        f"{'once' if iterations == 1 else f'{iterations} times'} per configuration."
+        if iterations is not None
+        else "Compression and extraction are measured twice per hot-cache configuration "
+        "and once per cold-cache configuration."
+    )
     report_path.write_text(
         f"""# {dataset_name} {'Precompiled Kernel ' if dataset_name == KERNEL_NAME else ''}Archive Benchmark
 
@@ -2007,7 +2049,7 @@ Run date: {timestamp}
 
 ## Results
 
-Source: [`{dataset_name}.zar`](../../testdata/{dataset_name}.zar)
+Source: [`{dataset_name}.zar`]({source_link})
 Dataset: {dataset_description}
 Uncompressed source size: {source_bytes / (1024 * 1024):.1f} MiB
 Regular files verified: {source_files:,}
@@ -2082,8 +2124,7 @@ storage; such cases are identified as unknown or non-rotational/possibly virtual
   AES-256-GCM encryption. It is decrypted before extraction. A temporary
   self-signed RSA certificate is used to wrap the CMS content key; the
   temporary private key is deleted when the benchmark exits.
-- Compression and extraction are measured twice per hot-cache configuration
-  and once per cold-cache configuration. The report shows the minimum and
+- {repetitions} The report shows the minimum and
   maximum runtime across those runs. If an archiver command fails in any
   repetition, its configuration is marked FAILED and its error is shown above;
   other runs continue. The runner waits 3 seconds between
@@ -2336,15 +2377,34 @@ def run_benchmarks(
     cargo: str,
     mode: str = "both",
     accept_eula: bool = False,
-    dataset_name: str | None = None,
+    dataset_name: str | list[str] | None = None,
+    archivers: list[str] | None = None,
+    iterations: int | None = None,
+    output_dir: Path | None = None,
 ) -> bool:
+    selected_datasets = None
+    if dataset_name is not None:
+        selected_datasets = {dataset_name} if isinstance(dataset_name, str) else set(dataset_name)
+    unknown_datasets = (selected_datasets or set()) - {name for name, _ in DATASETS}
+    if unknown_datasets or selected_datasets == set():
+        raise ValueError(f"Unknown or empty benchmark dataset selection: {dataset_name}")
+    if archivers is not None and (not archivers or set(archivers) - set(ARCHIVERS)):
+        raise ValueError(f"Unknown or empty archiver selection: {archivers}")
+    if iterations is not None and (type(iterations) is not int or iterations < 1):
+        raise ValueError("iterations must be a positive integer")
+    if output_dir is not None:
+        resolved_output = output_dir.resolve()
+        for scratch_dir in (ARCHIVE_DIR, EXTRACTION_DIR, DATASET_DIR, BENCHMARK_CACHE_DIR):
+            if resolved_output.is_relative_to(scratch_dir.resolve()):
+                raise ValueError(
+                    f"Benchmark output cannot be inside scratch directory: {scratch_dir}"
+                )
+        output_dir.mkdir(parents=True, exist_ok=True)
     datasets_to_run = [
         (name, partial_files)
         for name, partial_files in DATASETS
-        if dataset_name is None or name == dataset_name
+        if selected_datasets is None or name in selected_datasets
     ]
-    if dataset_name is not None and not datasets_to_run:
-        raise ValueError(f"Unknown benchmark dataset: {dataset_name}")
 
     caches, rammap = resolve_cache_modes(mode, accept_eula)
     if TESTRESULTS.is_symlink():
@@ -2369,18 +2429,37 @@ def run_benchmarks(
             accept_eula,
             dataset_dir,
             partial_files=partial_files,
+            archivers=archivers,
+            iterations=iterations,
+            output_dir=output_dir,
         )
         successful = dataset_successful and successful
     if BENCHMARK_CACHE_DIR.is_symlink():
         raise RuntimeError(
             f"Refusing to clean symlinked benchmark cache: {BENCHMARK_CACHE_DIR}"
         )
+    def selected_cache(test_name: str) -> bool:
+        if selected_datasets is None and archivers is None and iterations is None and mode == "both":
+            return True
+        if not test_name.endswith(".json"):
+            return False
+        for name, _ in datasets_to_run:
+            for method in (ARCHIVERS if archivers is None else set(archivers)):
+                for cache in caches:
+                    for encrypted in (False, True):
+                        prefix = (
+                            f"{name}-{method}-{'encrypted' if encrypted else 'plain'}-"
+                            f"{cache}-run-"
+                        )
+                        if test_name.startswith(prefix):
+                            run = test_name[len(prefix):-len(".json")]
+                            limit = iterations if iterations is not None else (2 if cache == "hot" else 1)
+                            return run.isdecimal() and 1 <= int(run) <= limit
+        return False
+
     for cached_file in BENCHMARK_CACHE_DIR.iterdir():
         cache_test_name = cached_file.name.removeprefix(".").partition("-")[2]
-        selected_dataset_cache = (
-            dataset_name is None or cache_test_name.startswith(f"{dataset_name}-")
-        )
-        if selected_dataset_cache and (
+        if selected_cache(cache_test_name) and (
             cached_file.is_file() or cached_file.is_symlink()
         ):
             cached_file.unlink()
@@ -2396,6 +2475,9 @@ def _run_benchmark_dataset(
     accept_eula: bool,
     source_dir: Path,
     partial_files: tuple[str, ...] = PARTIAL_FILES,
+    archivers: list[str] | None = None,
+    iterations: int | None = None,
+    output_dir: Path | None = None,
 ) -> bool:
     with report_progress("Scanning source files"):
         expected, symlinks, source_bytes = source_manifest(source_dir)
@@ -2414,31 +2496,49 @@ def _run_benchmark_dataset(
         f"{len(expected):,} files ({source_bytes / (1024 * 1024):.1f} MiB)"
     )
 
+    requested = set(ARCHIVERS if archivers is None else archivers)
+    zstd_supported = (
+        seven_zip_supports_zstd(tools["7z"])
+        if "7z-zstd" in requested and "7z" in tools else False
+    )
+    if archivers is not None and "7z-zstd" in requested and not zstd_supported:
+        raise RuntimeError("The selected 7z-zstd archiver requires 7-Zip with Zstandard support")
+    if archivers is not None and "zip" in requested and not {"zip", "unzip"} <= tools.keys():
+        raise RuntimeError("The selected zip archiver requires zip and unzip")
+    if archivers is not None and requested & {"7z", "7z-zstd"} and "7z" not in tools:
+        raise RuntimeError("The selected 7z archiver requires 7-Zip")
+    if archivers is not None and requested & {"tar", "tar.gz"} and "tar" not in tools:
+        raise RuntimeError("The selected tar archiver requires tar")
     methods = tuple(
         method
-        for method in ("zarlib", "zip", "7z", "7z-zstd", "tar", "tar.gz")
+        for method in ARCHIVERS
+        if method in requested
         if method != "zip" or ("zip" in tools and "unzip" in tools)
-        if method != "7z-zstd" or seven_zip_supports_zstd(tools["7z"])
+        if method != "7z-zstd" or zstd_supported
     )
     notes: list[str] = []
-    if "7z-zstd" not in methods:
+    if "7z-zstd" in requested and not zstd_supported:
         notes.append(
             "- The installed 7-Zip does not support the zstd codec (only forks such as "
             "7-Zip-zstd do); the `7z-zstd` benchmark is skipped."
         )
-    skipped = {("zarlib", True)} if os.name not in ("posix", "nt") else set()
+    skipped = (
+        {("zarlib", True)}
+        if "zarlib" in methods and os.name not in ("posix", "nt")
+        else set()
+    )
     if skipped:
         notes.append(
             "- `zarlib` encrypted runs are skipped on this platform because `zarc` "
             "requires a POSIX terminal or Windows standard input for passwords."
         )
-    if os.name != "posix":
+    if os.name != "posix" and "zip" in methods:
         notes.append(
             "- On this platform `zip`/`unzip` receive the password with `-P` "
             "instead of an interactive prompt."
         )
     has_openssl = "openssl" in tools
-    if not has_openssl:
+    if not has_openssl and requested & {"tar", "tar.gz"}:
         notes.append(
             "- `openssl` was not found on PATH; encrypted tar/tar.gz benchmarks "
             "are skipped."
@@ -2465,7 +2565,7 @@ def _run_benchmark_dataset(
     BENCHMARK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     has_completed_benchmark_run = False
     total_runs = sum(
-        2 if cache == "hot" else 1
+        iterations if iterations is not None else (2 if cache == "hot" else 1)
         for cache in caches
         for method in methods
         for encrypted in (False, True)
@@ -2489,7 +2589,7 @@ def _run_benchmark_dataset(
             certificate: Path | None = None
             private_key: Path | None = None
             certificate_failure: str | None = None
-            if has_openssl:
+            if has_openssl and requested & {"tar", "tar.gz"}:
                 certificate = temporary_directory / "benchmark-cert.pem"
                 private_key = temporary_directory / "benchmark-key.pem"
                 try:
@@ -2521,7 +2621,7 @@ def _run_benchmark_dataset(
                     )
 
             for cache, method in ((c, m) for c in caches for m in methods):
-                runs_per_test = 2 if cache == "hot" else 1
+                runs_per_test = iterations if iterations is not None else (2 if cache == "hot" else 1)
                 for encrypted in (False, True):
                     if (method, encrypted) in skipped:
                         continue
@@ -2862,6 +2962,8 @@ def _run_benchmark_dataset(
                 notes,
                 source_dir.name,
                 partial_files,
+                iterations=iterations,
+                output_dir=output_dir,
             )
         print(f"Report written to {report_path}")
         print(f"Chart written to {chart_path}")
@@ -2877,6 +2979,16 @@ def _run_benchmark_dataset(
             pass
 
 
+def positive_iterations(value: str) -> int:
+    try:
+        count = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("iterations must be a positive integer") from error
+    if count < 1:
+        raise argparse.ArgumentTypeError("iterations must be a positive integer")
+    return count
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -2889,9 +3001,29 @@ def main() -> int:
         help="file cache state to benchmark (default: both; cold needs root/elevation)",
     )
     parser.add_argument(
-        "--dataset",
+        "--dataset", "--testdata",
         choices=tuple(name for name, _ in DATASETS),
-        help="benchmark only this dataset (default: all datasets)",
+        nargs="+",
+        action="extend",
+        help="datasets to benchmark; repeat or supply multiple names (default: all)",
+    )
+    parser.add_argument(
+        "--archiver", "--archivers",
+        choices=ARCHIVERS,
+        nargs="+",
+        action="extend",
+        help="archivers to benchmark; repeat or supply multiple names (default: all)",
+    )
+    parser.add_argument(
+        "--iterations",
+        type=positive_iterations,
+        help="repetitions per configuration (default: 2 hot, 1 cold)",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        metavar="DIR",
+        help="destination for reports and charts (default: doc/benchmarks)",
     )
     parser.add_argument(
         "--accept-sysinternals-eula",
@@ -2906,13 +3038,14 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if not args.no_install:
-            install_missing_tools()
-        tools = require_tools()
+            install_missing_tools(args.archiver)
+        tools = require_tools(args.archiver)
         if not run_benchmarks(
-            tools, args.cargo, args.mode, args.accept_sysinternals_eula, args.dataset
+            tools, args.cargo, args.mode, args.accept_sysinternals_eula, args.dataset,
+            args.archiver, args.iterations, args.output,
         ):
             return 1
-    except (OSError, RuntimeError, TimeoutError) as error:
+    except (OSError, RuntimeError, TimeoutError, ValueError) as error:
         print(f"benchmark: {error}", file=sys.stderr)
         return 1
     return 0

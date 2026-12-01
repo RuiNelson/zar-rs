@@ -260,7 +260,7 @@ Extraction first loads the effective TOC and validates the data frames needed to
 build an extraction plan. The plan retains archive offsets and decoded block
 sizes rather than file payloads. Uncompressed sizes are discovered in
 $\mathcal{O}(1)$ directly from frame headers (via
-`zstd_safe::get_frame_content_size`), avoiding redundant full decompression
+`mzstd::decompressor::FrameHeaderInfo`), avoiding redundant full decompression
 during planning.
 
 For real extraction, targets are sorted by their initial block's archive offset
