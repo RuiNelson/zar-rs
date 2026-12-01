@@ -1030,7 +1030,9 @@ impl ZargApp {
                 }
             }
             OperationKind::ListArchive => {
-                if !self.operation.first_commit.is_empty() {
+                if let Some(pattern) = &self.operation.commit_pattern {
+                    ui.label(format!("Commit name pattern: {pattern}"));
+                } else if !self.operation.first_commit.is_empty() {
                     ui.label(format!(
                         "First commit: {}",
                         commit_option_label(
@@ -1039,38 +1041,42 @@ impl ZargApp {
                         )
                     ));
                 }
-                Self::render_combo_row(ui, "Last commit", |ui| {
-                    render_commit_indicator(
-                        ui,
-                        &self.icons,
-                        &self.operation.to,
-                        &self.operation.encrypted_commit_ids,
-                        &self.operation.archive_passwords,
-                    );
-                    egui::ComboBox::from_id_salt("list-last-commit")
-                        .selected_text(commit_option_label(
+                if self.operation.commit_pattern.is_none() {
+                    Self::render_combo_row(ui, "Last commit", |ui| {
+                        render_commit_indicator(
+                            ui,
+                            &self.icons,
                             &self.operation.to,
-                            &self.operation.commit_names,
-                        ))
-                        .show_ui(ui, |ui| {
-                            for commit_id in &self.operation.commit_ids {
-                                let label =
-                                    commit_option_label(commit_id, &self.operation.commit_names);
-                                let response = commit_selectable_option(
-                                    ui,
-                                    &self.icons,
-                                    commit_id,
-                                    &label,
-                                    self.operation.to == *commit_id,
-                                    &self.operation.encrypted_commit_ids,
-                                    &self.operation.archive_passwords,
-                                );
-                                if response.clicked() {
-                                    self.operation.to.clone_from(commit_id);
+                            &self.operation.encrypted_commit_ids,
+                            &self.operation.archive_passwords,
+                        );
+                        egui::ComboBox::from_id_salt("list-last-commit")
+                            .selected_text(commit_option_label(
+                                &self.operation.to,
+                                &self.operation.commit_names,
+                            ))
+                            .show_ui(ui, |ui| {
+                                for commit_id in &self.operation.commit_ids {
+                                    let label = commit_option_label(
+                                        commit_id,
+                                        &self.operation.commit_names,
+                                    );
+                                    let response = commit_selectable_option(
+                                        ui,
+                                        &self.icons,
+                                        commit_id,
+                                        &label,
+                                        self.operation.to == *commit_id,
+                                        &self.operation.encrypted_commit_ids,
+                                        &self.operation.archive_passwords,
+                                    );
+                                    if response.clicked() {
+                                        self.operation.to.clone_from(commit_id);
+                                    }
                                 }
-                            }
-                        });
-                });
+                            });
+                    });
+                }
                 ui.checkbox(
                     &mut self.operation.password_is_set,
                     "Unlock encrypted headers",
@@ -1130,33 +1136,52 @@ impl ZargApp {
                 } else {
                     Some(self.operation.first_commit.clone())
                 };
-                let first_label = first
-                    .as_deref()
-                    .map(|id| commit_option_label(id, &self.operation.commit_names))
-                    .unwrap_or_else(|| "No commits".to_owned());
+                let first_label = if self.operation.commit_pattern.is_some() {
+                    "Pattern".to_owned()
+                } else {
+                    first
+                        .as_deref()
+                        .map(|id| commit_option_label(id, &self.operation.commit_names))
+                        .unwrap_or_else(|| "No commits".to_owned())
+                };
                 Self::render_combo_row(ui, "First commit", |ui| {
-                    render_commit_indicator(
-                        ui,
-                        &self.icons,
-                        first.as_deref().unwrap_or_default(),
-                        &self.operation.encrypted_commit_ids,
-                        &self.operation.archive_passwords,
-                    );
+                    if self.operation.commit_pattern.is_none() {
+                        render_commit_indicator(
+                            ui,
+                            &self.icons,
+                            first.as_deref().unwrap_or_default(),
+                            &self.operation.encrypted_commit_ids,
+                            &self.operation.archive_passwords,
+                        );
+                    }
                     ui.add_enabled_ui(!self.operation.commit_ids.is_empty(), |ui| {
                         egui::ComboBox::from_id_salt("extract-first-commit")
                             .selected_text(first_label)
                             .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(
+                                        self.operation.commit_pattern.is_some(),
+                                        "Pattern",
+                                    )
+                                    .clicked()
+                                {
+                                    self.operation
+                                        .commit_pattern
+                                        .get_or_insert_with(|| "*".to_owned());
+                                }
                                 for (index, id) in self.operation.commit_ids.iter().enumerate() {
                                     let response = commit_selectable_option(
                                         ui,
                                         &self.icons,
                                         id,
                                         &commit_option_label(id, &self.operation.commit_names),
-                                        first.as_ref() == Some(id),
+                                        self.operation.commit_pattern.is_none()
+                                            && first.as_ref() == Some(id),
                                         &self.operation.encrypted_commit_ids,
                                         &self.operation.archive_passwords,
                                     );
                                     if response.clicked() {
+                                        self.operation.commit_pattern = None;
                                         if index == 0 {
                                             self.operation.first_commit.clear();
                                         } else {
@@ -1167,38 +1192,47 @@ impl ZargApp {
                             });
                     });
                 });
-                Self::render_combo_row(ui, "Last commit", |ui| {
-                    render_commit_indicator(
-                        ui,
-                        &self.icons,
-                        &self.operation.to,
-                        &self.operation.encrypted_commit_ids,
-                        &self.operation.archive_passwords,
-                    );
-                    egui::ComboBox::from_id_salt("extract-last-commit")
-                        .selected_text(commit_option_label(
+                if let Some(pattern) = &mut self.operation.commit_pattern {
+                    Self::render_combo_row(ui, "Commit name pattern", |ui| {
+                        ui.add(egui::TextEdit::singleline(pattern).desired_width(180.0))
+                            .on_hover_text("Match commit names using a glob pattern");
+                    });
+                } else {
+                    Self::render_combo_row(ui, "Last commit", |ui| {
+                        render_commit_indicator(
+                            ui,
+                            &self.icons,
                             &self.operation.to,
-                            &self.operation.commit_names,
-                        ))
-                        .show_ui(ui, |ui| {
-                            for commit_id in &self.operation.commit_ids {
-                                let label =
-                                    commit_option_label(commit_id, &self.operation.commit_names);
-                                let response = commit_selectable_option(
-                                    ui,
-                                    &self.icons,
-                                    commit_id,
-                                    &label,
-                                    self.operation.to == *commit_id,
-                                    &self.operation.encrypted_commit_ids,
-                                    &self.operation.archive_passwords,
-                                );
-                                if response.clicked() {
-                                    self.operation.to.clone_from(commit_id);
+                            &self.operation.encrypted_commit_ids,
+                            &self.operation.archive_passwords,
+                        );
+                        egui::ComboBox::from_id_salt("extract-last-commit")
+                            .selected_text(commit_option_label(
+                                &self.operation.to,
+                                &self.operation.commit_names,
+                            ))
+                            .show_ui(ui, |ui| {
+                                for commit_id in &self.operation.commit_ids {
+                                    let label = commit_option_label(
+                                        commit_id,
+                                        &self.operation.commit_names,
+                                    );
+                                    let response = commit_selectable_option(
+                                        ui,
+                                        &self.icons,
+                                        commit_id,
+                                        &label,
+                                        self.operation.to == *commit_id,
+                                        &self.operation.encrypted_commit_ids,
+                                        &self.operation.archive_passwords,
+                                    );
+                                    if response.clicked() {
+                                        self.operation.to.clone_from(commit_id);
+                                    }
                                 }
-                            }
-                        });
-                });
+                            });
+                    });
+                }
                 Self::render_combo_row(ui, "Case collision policy", |ui| {
                     egui::ComboBox::from_id_salt("extract-case-collision-policy")
                         .selected_text(
@@ -1837,26 +1871,43 @@ impl ZargApp {
         kind: OperationKind,
     ) -> Option<egui::Response> {
         ui.separator();
-        let valid_selection = self.operation.first_commit.is_empty()
-            || (self.operation.to.is_empty()
-                && self
-                    .operation
-                    .commit_ids
-                    .contains(&self.operation.first_commit))
-            || commit_range_is_valid(
-                &self.operation.commit_ids,
-                &self.operation.first_commit,
-                &self.operation.to,
-            );
+        let pattern_error = self
+            .operation
+            .commit_pattern
+            .as_deref()
+            .and_then(commit_pattern_error);
+        let valid_selection = if self.operation.commit_pattern.is_some() {
+            pattern_error.is_none()
+        } else {
+            self.operation.first_commit.is_empty()
+                || (self.operation.to.is_empty()
+                    && self
+                        .operation
+                        .commit_ids
+                        .contains(&self.operation.first_commit))
+                || commit_range_is_valid(
+                    &self.operation.commit_ids,
+                    &self.operation.first_commit,
+                    &self.operation.to,
+                )
+        };
         if matches!(
             kind,
             OperationKind::ListArchive | OperationKind::ExtractArchive
         ) && !valid_selection
+            && pattern_error.is_none()
         {
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 "Last commit must not precede first commit.",
             );
+        }
+        if matches!(
+            kind,
+            OperationKind::ListArchive | OperationKind::ExtractArchive
+        ) && let Some(error) = &pattern_error
+        {
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
         if kind == OperationKind::NewArchive
             && self.operation.new_archive_tab != NewArchiveTab::Encryption

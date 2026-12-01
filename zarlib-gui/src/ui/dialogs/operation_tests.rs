@@ -483,6 +483,46 @@ fn extract_first_commit_selector_changes_range_and_can_restore_full_history() {
         .1;
     click(&mut app, first_option);
     assert!(app.operation.first_commit.is_empty());
+
+    let first = frame(&mut app, vec![])
+        .iter()
+        .find(|(text, _)| text == "first")
+        .unwrap()
+        .1;
+    click(&mut app, first);
+    let pattern = frame(&mut app, vec![])
+        .iter()
+        .find(|(text, _)| text == "Pattern")
+        .unwrap()
+        .1;
+    click(&mut app, pattern);
+    assert_eq!(app.operation.commit_pattern.as_deref(), Some("*"));
+    let labels = frame(&mut app, vec![]);
+    assert!(
+        labels
+            .iter()
+            .any(|(label, _)| label == "Commit name pattern")
+    );
+    assert!(!labels.iter().any(|(label, _)| label == "Last commit"));
+    app.operation.commit_pattern = Some(String::new());
+    assert!(!action_enabled(&mut app, OperationKind::ExtractArchive));
+    app.operation.commit_pattern = Some("[".into());
+    assert!(!action_enabled(&mut app, OperationKind::ExtractArchive));
+    app.operation.commit_pattern = Some("named*".into());
+    assert!(action_enabled(&mut app, OperationKind::ExtractArchive));
+    let pattern = frame(&mut app, vec![])
+        .iter()
+        .find(|(text, _)| text == "Pattern")
+        .unwrap()
+        .1;
+    click(&mut app, pattern);
+    let first_option = frame(&mut app, vec![])
+        .iter()
+        .find(|(text, _)| text == "first")
+        .unwrap()
+        .1;
+    click(&mut app, first_option);
+    assert!(app.operation.commit_pattern.is_none());
 }
 
 #[test]
@@ -534,6 +574,37 @@ fn extract_first_commit_row_precedes_last_at_supported_scales_and_themes() {
             );
             assert!(
                 (last.y - last_value.y).abs() < 5.0,
+                "dark={dark}, scale={scale}"
+            );
+            app.operation.commit_pattern = Some("build*".into());
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_extract_tab_contents(ui),
+            );
+            let mut text = Vec::new();
+            for shape in &output.shapes {
+                collect_text_positions(&shape.shape, &mut text);
+            }
+            output.drop_without_applying_deltas();
+            let first = text
+                .iter()
+                .find(|(label, _)| label == "First commit")
+                .unwrap()
+                .1;
+            let pattern = text
+                .iter()
+                .find(|(label, _)| label == "Commit name pattern")
+                .unwrap()
+                .1;
+            let field = text.iter().find(|(label, _)| label == "build*").unwrap().1;
+            assert!(
+                first.y < pattern.y && (pattern.y - field.y).abs() < 5.0,
                 "dark={dark}, scale={scale}"
             );
         }

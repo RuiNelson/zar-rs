@@ -14,6 +14,7 @@ until a version is released.
 - Added inclusive commit-range and commit-name pattern selection for listing
   and extraction in zarlib, zarc, and the language bindings. Unnamed commits
   are excluded from name matches, and earlier commits can supply referenced data.
+- Added commit-name pattern selection to zarg's main window and Extract dialog.
 
 ### Changed
 

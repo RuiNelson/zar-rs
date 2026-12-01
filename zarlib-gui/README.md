@@ -72,6 +72,8 @@ are the latest nonempty values supplied for each field.
 Choose a destination and an inclusive first-to-last commit range, and decide
 how to handle case collisions and existing files. The first commit defaults to
 the beginning of the archive or the range selected in the main window.
+Alternatively, choose **Pattern** as the first commit and enter a glob to
+select matching commit names; unnamed commits do not match.
 General can restrict extraction to the current selection;
 Advanced contains metadata, special-file, dry-run, and validation options.
 Filter narrows the output, and Encryption appears for encrypted commits.
@@ -309,8 +311,10 @@ desktop entry.
   inclusive range; by default the full history through the latest commit is
   shown. Extraction, opening, and dragging use the displayed range, including
   files referencing earlier commits. Removing or moving entries requires the
-  full latest view; archive changes return to that view. Find is unavailable
-  when the first commit is restricted.
+  full latest view; archive changes return to that view. Choose **Pattern**
+  instead of a first commit to match commit names with a glob; press Enter or
+  leave the field to apply it. Unnamed commits are ignored. Find is unavailable
+  for restricted ranges or name patterns.
 - The idle status bar shows the selected revision's entry count, estimated
   compressed and uncompressed file sizes, and aggregate compression ratio,
   alongside the total number of commits in the archive. Unavailable estimates

@@ -2446,6 +2446,7 @@ fn cached_history_selection_shows_each_revision() {
         std::fs::write(&input, name).unwrap();
         app.show_operation(OperationKind::AddToArchive);
         app.operation.input_paths.push(input);
+        app.operation.commit_name = name.replace(".txt", "");
         let form = std::mem::take(&mut app.operation);
         app.start_cached_add(form);
         wait_for_worker(&mut app);
@@ -2483,6 +2484,23 @@ fn cached_history_selection_shows_each_revision() {
         std::fs::read(output.join("second.txt")).unwrap(),
         b"second.txt"
     );
+    app.select_commit_pattern("second*".into());
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert_eq!(app.entries.len(), 1);
+    assert_eq!(app.entries[0].0, "second.txt");
+    let output = directory.path().join("pattern-output");
+    app.show_operation(OperationKind::ExtractArchive);
+    app.operation.destination = output.to_string_lossy().into_owned();
+    let form = std::mem::take(&mut app.operation);
+    app.start_operation(form);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert_eq!(
+        std::fs::read(output.join("second.txt")).unwrap(),
+        b"second.txt"
+    );
+    assert!(!output.join("first.txt").exists());
 }
 
 #[test]
@@ -4341,7 +4359,7 @@ fn first_commit_selector_filters_view_extraction_and_drag() {
     let prepared = prepare_drag(
         &app.read_archive,
         &app.selected,
-        (Some(&second_id), Some(&second_id)),
+        (Some(&second_id), Some(&second_id), &[]),
         &PasswordSet::default(),
         None,
         (None, true),
@@ -4393,6 +4411,117 @@ fn first_commit_selector_filters_view_extraction_and_drag() {
     assert!(!output.join("first.txt").exists());
     assert_eq!(std::fs::read(output.join("copy.txt")).unwrap(), b"shared");
     assert_eq!(std::fs::read(output.join("last.txt")).unwrap(), b"last");
+}
+
+#[test]
+fn commit_pattern_filters_browsing_drag_and_dialog_extraction() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("archive.zar");
+    let path = archive.to_str().unwrap();
+    for (index, name) in ["base.txt", "copy.txt", "unnamed.txt", "last.txt"]
+        .into_iter()
+        .enumerate()
+    {
+        let input = directory.path().join(name);
+        std::fs::write(&input, if index < 2 { b"shared" } else { b"other!" }).unwrap();
+        if index == 0 {
+            operations::create_archive(path, &[input]).unwrap();
+        } else {
+            operations::add_archive(path, &[input]).unwrap();
+        }
+    }
+    for (id, name) in [("00000002", "build_one"), ("00000004", "build_two")] {
+        operations::update_commit_details(
+            path,
+            id,
+            operations::CommitDetailsUpdate {
+                name: operations::CommitField::Set(name),
+                description: operations::CommitField::Unchanged,
+            },
+            &PasswordSet::default(),
+        )
+        .unwrap();
+    }
+    let mut app = ZargApp::default();
+    app.open_archive(archive.clone(), None);
+    wait_for_worker(&mut app);
+    app.select_commit_pattern("build_*".into());
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert_eq!(app.selected_commit_pattern.as_deref(), Some("build_*"));
+    assert_eq!(app.entries.len(), 2);
+    assert!(app.entries.iter().any(|(path, _)| path == "copy.txt"));
+    assert!(app.entries.iter().any(|(path, _)| path == "last.txt"));
+    assert!(!app.can_find());
+    app.selected.insert("copy.txt".into());
+    assert!(!app.can_remove_selected_entries());
+    let names = vec!["build_*".to_owned()];
+    let drag = prepare_drag(
+        &app.read_archive,
+        &app.selected,
+        (None, None, &names),
+        &PasswordSet::default(),
+        None,
+        (None, true),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&drag.paths[0]).unwrap(), b"shared");
+    app.show_operation_now(OperationKind::ExtractArchive);
+    assert_eq!(app.operation.commit_pattern.as_deref(), Some("build_*"));
+    app.operation.commit_pattern = Some("build_one".into());
+    let output = directory.path().join("pattern-output");
+    app.operation.destination = output.to_string_lossy().into_owned();
+    let form = std::mem::take(&mut app.operation);
+    app.start_operation(form);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert_eq!(std::fs::read(output.join("copy.txt")).unwrap(), b"shared");
+    assert!(!output.join("base.txt").exists());
+    assert!(!output.join("last.txt").exists());
+    assert_eq!(app.entries.len(), 2);
+    assert_eq!(app.selected_commit_pattern.as_deref(), Some("build_*"));
+    app.select_commit_pattern("no-match".into());
+    wait_for_worker(&mut app);
+    assert!(app.entries.is_empty());
+    app.select_commit_pattern("[".into());
+    assert!(!app.busy);
+    assert_eq!(app.selected_commit_pattern.as_deref(), Some("no-match"));
+    assert!(app.status.contains("Invalid"));
+    app.select_first_commit(app.commit_ids[0].clone());
+    wait_for_worker(&mut app);
+    assert!(app.selected_commit_pattern.is_none());
+    assert_eq!(app.entries.len(), 4);
+
+    let mut standalone = ZargApp::from_context_action(
+        ContextAction::ExtractTo,
+        vec![archive],
+        &crate::settings::Settings::default(),
+    )
+    .unwrap();
+    standalone.operation.commit_pattern = Some("build_two".into());
+    let output = directory.path().join("standalone-pattern");
+    standalone.operation.destination = output.to_string_lossy().into_owned();
+    let context = egui::Context::default();
+    context
+        .run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::E,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::ALT,
+                }],
+                ..Default::default()
+            },
+            |ui| standalone.render_standalone_extract_dialog(ui),
+        )
+        .drop_without_applying_deltas();
+    wait_for_worker(&mut standalone);
+    assert!(standalone.report.is_none(), "{:?}", standalone.report);
+    assert_eq!(std::fs::read(output.join("last.txt")).unwrap(), b"other!");
+    assert!(!output.join("copy.txt").exists());
+    assert!(standalone.exit_requested);
 }
 
 #[test]
@@ -4483,6 +4612,82 @@ fn first_commit_selector_click_updates_the_archive_view() {
     assert_eq!(app.selected_first_commit, "00000002");
     assert_eq!(app.entries.len(), 1);
     assert_eq!(app.entries[0].0, "second.txt");
+    let first_selector = frame(&mut app, vec![])
+        .iter()
+        .filter(|(text, _)| text == "00000002")
+        .map(|(_, pos)| *pos)
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .unwrap();
+    for pressed in [true, false] {
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(first_selector),
+                egui::Event::PointerButton {
+                    pos: first_selector,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let pattern = frame(&mut app, vec![])
+        .iter()
+        .find(|(text, _)| text == "Pattern")
+        .unwrap()
+        .1;
+    for pressed in [true, false] {
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pattern),
+                egui::Event::PointerButton {
+                    pos: pattern,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    wait_for_worker(&mut app);
+    assert_eq!(app.selected_commit_pattern.as_deref(), Some("*"));
+    let input = frame(&mut app, vec![])
+        .iter()
+        .find(|(text, _)| text == "*")
+        .unwrap()
+        .1;
+    for pressed in [true, false] {
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(input),
+                egui::Event::PointerButton {
+                    pos: input,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    frame(&mut app, vec![egui::Event::Text("x".into())]);
+    assert!(app.commit_pattern_pending());
+    assert!(!app.can_extract_archive());
+    frame(
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    wait_for_worker(&mut app);
+    assert!(app.selected_commit_pattern.as_ref().unwrap().contains('x'));
+    assert!(!app.commit_pattern_pending());
     let other = directory.path().join("other.zar");
     let input = directory.path().join("other.txt");
     std::fs::write(&input, b"other").unwrap();
@@ -4552,6 +4757,27 @@ fn first_commit_selector_is_left_of_last_in_light_and_dark_at_supported_scales()
             assert!(
                 first.x < last.x && (first.y - last.y).abs() < 1.0,
                 "selectors misplaced at scale {scale} (dark={dark}): {first:?}, {last:?}"
+            );
+            frame.drop_without_applying_deltas();
+            app.selected_commit_pattern = Some("build*".into());
+            app.commit_pattern_input = "build*".into();
+            context
+                .run_ui(input(), |ui| {
+                    eframe::App::ui(&mut app, ui, &mut native_frame)
+                })
+                .drop_without_applying_deltas();
+            let frame = context.run_ui(input(), |ui| {
+                eframe::App::ui(&mut app, ui, &mut native_frame)
+            });
+            let mut text = Vec::new();
+            for shape in &frame.shapes {
+                positions(&shape.shape, &mut text);
+            }
+            let pattern = text.iter().find(|(text, _)| text == "Pattern").unwrap().1;
+            let field = text.iter().find(|(text, _)| text == "build*").unwrap().1;
+            assert!(
+                pattern.x < field.x && (pattern.y - field.y).abs() < 5.0,
+                "pattern controls misplaced at scale {scale} (dark={dark}): {pattern:?}, {field:?}"
             );
             frame.drop_without_applying_deltas();
         }
@@ -4844,7 +5070,7 @@ fn drag_preparation_extracts_selected_roots_and_their_children() {
     let prepared = prepare_drag(
         archive.to_str().unwrap(),
         &selected,
-        (None, None),
+        (None, None, &[]),
         &PasswordSet::default(),
         None,
         (None, true),
@@ -4931,7 +5157,7 @@ fn drag_preparation_reports_extraction_progress() {
     let prepared = prepare_drag(
         archive.to_str().unwrap(),
         &selected,
-        (None, None),
+        (None, None, &[]),
         &passwords,
         Some(&progress),
         (None, true),
@@ -4954,7 +5180,7 @@ fn drag_preparation_respects_selected_commit_and_reports_missing_entries() {
         prepare_drag(
             &app.read_archive,
             &selected,
-            (None, app.commit_ids.first().map(String::as_str)),
+            (None, app.commit_ids.first().map(String::as_str), &[]),
             &passwords,
             None,
             (None, true),
@@ -4964,7 +5190,7 @@ fn drag_preparation_respects_selected_commit_and_reports_missing_entries() {
     let prepared = prepare_drag(
         &app.read_archive,
         &selected,
-        (None, app.commit_ids.last().map(String::as_str)),
+        (None, app.commit_ids.last().map(String::as_str), &[]),
         &passwords,
         None,
         (None, true),
@@ -4990,7 +5216,7 @@ fn drag_preparation_can_be_cancelled() {
         &app.read_archive,
         Some(Path::new("missing-overlay.zar")),
         &selected,
-        (None, None),
+        (None, None, &[]),
         &PasswordSet::default(),
         Some(&progress),
         (None, ExtractionChecksum::Always),
@@ -5025,7 +5251,7 @@ fn drag_preparation_can_cancel_while_copying_the_base() {
         archive.to_str().unwrap(),
         Some(&overlay),
         &selected,
-        (None, None),
+        (None, None, &[]),
         &PasswordSet::default(),
         Some(&progress),
         (None, ExtractionChecksum::Always),
@@ -5047,7 +5273,7 @@ fn drag_preparation_rejects_special_entries_inside_selected_folder() {
     let error = match prepare_drag(
         archive.to_str().unwrap(),
         &selected,
-        (None, None),
+        (None, None, &[]),
         &PasswordSet::default(),
         None,
         (None, true),
@@ -6175,7 +6401,7 @@ fn opening_encrypted_archive_accepts_per_commit_passwords_and_cancel() {
             Some(b"first password".to_vec()),
         ),
     ] {
-        operations::add_archive_with_encoding_progress_and_filters_and_encryption(
+        operations::add_archive_with_commit_details(
             path,
             &[input],
             EncodingOptions::default(),
@@ -6188,6 +6414,14 @@ fn opening_encrypted_archive_accepts_per_commit_passwords_and_cancel() {
                 EncryptionScope::HeaderAndData,
             )),
             &PasswordSet::new(existing),
+            operations::CommitDetails {
+                name: Some(if password == b"first password" {
+                    "first"
+                } else {
+                    "second"
+                }),
+                description: None,
+            },
         )
         .unwrap();
     }
@@ -6291,6 +6525,22 @@ fn opening_encrypted_archive_accepts_per_commit_passwords_and_cancel() {
     assert!(!range_output.join("first.txt").exists());
     assert_eq!(
         std::fs::read(range_output.join("second.txt")).unwrap(),
+        b"second.txt"
+    );
+    app.select_commit_pattern("second".into());
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert_eq!(app.entries.len(), 1);
+    assert_eq!(app.entries[0].0, "second.txt");
+    let output = directory.path().join("encrypted-pattern");
+    app.show_operation(OperationKind::ExtractArchive);
+    app.operation.destination = output.to_string_lossy().into_owned();
+    let form = std::mem::take(&mut app.operation);
+    app.start_operation(form);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert_eq!(
+        std::fs::read(output.join("second.txt")).unwrap(),
         b"second.txt"
     );
     app.open_archive_now(archive, None);
