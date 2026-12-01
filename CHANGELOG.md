@@ -5,6 +5,11 @@ until a version is released.
 
 ## Unreleased
 
+### Changed
+
+- Accelerated archive checks by verifying blocks in parallel and reusing
+  decoded data for file checksums. Verification respects `ZARLIB_MAX_CPU_COUNT`.
+
 ## 0.18.0 - 2026-11-28
 
 ### Added

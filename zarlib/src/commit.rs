@@ -146,7 +146,7 @@ impl ValidatedCommit {
         commit_header: CommitHeader,
         limits: CommitValidationLimits,
     ) -> Result<Self, FramingError> {
-        Self::read_body_internal(reader, commit_header, limits, None)
+        Self::read_body_internal(reader, commit_header, limits, None, true)
     }
 
     /// Validate a commit body and authenticate/decompress encrypted content with its DEK.
@@ -156,7 +156,16 @@ impl ValidatedCommit {
         limits: CommitValidationLimits,
         key: &[u8; crate::DEK_SIZE],
     ) -> Result<Self, FramingError> {
-        Self::read_body_internal(reader, commit_header, limits, Some(key))
+        Self::read_body_internal(reader, commit_header, limits, Some(key), true)
+    }
+
+    pub(crate) fn read_body_framing(
+        reader: &mut (impl Read + std::io::Seek),
+        commit_header: CommitHeader,
+        limits: CommitValidationLimits,
+        key: Option<&[u8; crate::DEK_SIZE]>,
+    ) -> Result<Self, FramingError> {
+        Self::read_body_internal(reader, commit_header, limits, key, false)
     }
 
     fn read_body_internal(
@@ -164,6 +173,7 @@ impl ValidatedCommit {
         commit_header: CommitHeader,
         limits: CommitValidationLimits,
         key: Option<&[u8; crate::DEK_SIZE]>,
+        validate_content: bool,
     ) -> Result<Self, FramingError> {
         commit_header.validate()?;
 
@@ -244,7 +254,10 @@ impl ValidatedCommit {
             {
                 return Err(FramingError::InvalidDescriptor);
             }
-            if encrypted && let Some(key) = key {
+            if validate_content
+                && encrypted
+                && let Some(key) = key
+            {
                 let algorithm =
                     content_algorithm(&encryption).ok_or(FramingError::InvalidDescriptor)?;
                 frame.uncompressed_encrypted(
@@ -253,7 +266,7 @@ impl ValidatedCommit {
                     algorithm,
                     limits.max_uncompressed_block_size,
                 )?;
-            } else if !encrypted && !data_is_encrypted_inner(&encryption) {
+            } else if validate_content && !encrypted && !data_is_encrypted_inner(&encryption) {
                 frame.uncompressed_at_most(limits.max_uncompressed_block_size)?;
             }
             block_count += 1;

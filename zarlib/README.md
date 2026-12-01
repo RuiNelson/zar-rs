@@ -117,10 +117,11 @@ for details and limitations.
 
 ## Configuration and more documentation
 
-`ZARLIB_MAX_CPU_COUNT` sets the requested compression and extraction worker
-count: unset or zero uses the available cores, a positive value requests that
-many workers, and a negative value reserves that many cores while retaining at
-least one worker. Memory limits may reduce the actual worker count.
+`ZARLIB_MAX_CPU_COUNT` sets the requested compression, extraction, and archive
+verification worker count: unset or zero uses the available cores, a positive
+value requests that many workers, and a negative value reserves that many cores
+while retaining at least one worker. Memory limits may reduce the actual worker
+count.
 `ZARLIB_CPU_PRIORITY` can lower the priority of zarlib-owned workers on
 supported platforms. `WorkerOverrides` can override either setting for new
 worker pools without changing the environment.

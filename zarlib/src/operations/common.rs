@@ -1033,6 +1033,25 @@ pub fn read_commit_with_passwords(
     limits: CommitValidationLimits,
     passwords: &PasswordSet,
 ) -> Result<UnlockedCommit, Box<dyn std::error::Error>> {
+    read_commit_with_passwords_internal(file, commit_header, limits, passwords, true)
+}
+
+pub(super) fn read_commit_framing_with_passwords(
+    file: &mut File,
+    commit_header: CommitHeader,
+    limits: CommitValidationLimits,
+    passwords: &PasswordSet,
+) -> Result<UnlockedCommit, Box<dyn std::error::Error>> {
+    read_commit_with_passwords_internal(file, commit_header, limits, passwords, false)
+}
+
+fn read_commit_with_passwords_internal(
+    file: &mut File,
+    commit_header: CommitHeader,
+    limits: CommitValidationLimits,
+    passwords: &PasswordSet,
+    validate_content: bool,
+) -> Result<UnlockedCommit, Box<dyn std::error::Error>> {
     let data_start = file.stream_position()?;
     let header_offset = data_start
         .checked_add(commit_header.data_section_size)
@@ -1056,9 +1075,12 @@ pub fn read_commit_with_passwords(
         _ => None,
     };
     file.seek(SeekFrom::Start(data_start))?;
-    let validated = match key.as_ref() {
-        Some(key) => ValidatedCommit::read_body_with_key(file, commit_header, limits, key)?,
-        None => ValidatedCommit::read_body(file, commit_header, limits)?,
+    let validated = match (validate_content, key.as_ref()) {
+        (true, Some(key)) => ValidatedCommit::read_body_with_key(file, commit_header, limits, key)?,
+        (true, None) => ValidatedCommit::read_body(file, commit_header, limits)?,
+        (false, key) => {
+            ValidatedCommit::read_body_framing(file, commit_header, limits, key.map(|key| &**key))?
+        }
     };
     Ok((validated, key))
 }
