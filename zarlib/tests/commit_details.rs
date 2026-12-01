@@ -260,3 +260,320 @@ fn joining_commits_sets_the_requested_commit_details() {
         Some("combined description")
     );
 }
+
+#[test]
+fn commit_selection_applies_only_selected_changes_and_keeps_referenced_blocks() {
+    use zarlib::operations::{
+        CollisionPolicy, CommitSelection, ExistingPolicy, ExtractionFrameValidation,
+        ExtractionOptions, cross_commit_references, extract_archive_to_memory_with_selection,
+        extract_archive_with_selection, list_archive_with_selection,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("archive.zar");
+    let first = dir.path().join("first.txt");
+    let copy = dir.path().join("copy.txt");
+    let last = dir.path().join("last.txt");
+    std::fs::write(&first, b"shared content").unwrap();
+    let path = archive.to_str().unwrap();
+    let filters = FilterSet::default();
+    let passwords = PasswordSet::default();
+    create_archive_with_commit_details(
+        path,
+        &[first],
+        false,
+        EncodingOptions::default(),
+        None,
+        None,
+        CreateFilterOptions {
+            input: CreateInputOptions::default(),
+            filters: &filters,
+        },
+        CommitDetails {
+            name: Some("initial"),
+            description: None,
+        },
+    )
+    .unwrap();
+    std::fs::write(&copy, b"shared content").unwrap();
+    add_archive_with_commit_details(
+        path,
+        &[copy],
+        EncodingOptions::default(),
+        None,
+        AddInputOptions::default(),
+        &filters,
+        None,
+        &passwords,
+        CommitDetails {
+            name: Some("backup_1"),
+            description: None,
+        },
+    )
+    .unwrap();
+    std::fs::write(&last, b"last").unwrap();
+    add_archive_with_commit_details(
+        path,
+        &[last],
+        EncodingOptions::default(),
+        None,
+        AddInputOptions::default(),
+        &filters,
+        None,
+        &passwords,
+        CommitDetails::default(),
+    )
+    .unwrap();
+    assert_eq!(cross_commit_references(path).unwrap().len(), 1);
+    let names = vec!["backup_*".to_owned()];
+    let selections = [
+        CommitSelection {
+            from: Some("00000002"),
+            to: Some("00000002"),
+            names: &[],
+        },
+        CommitSelection {
+            from: None,
+            to: None,
+            names: &names,
+        },
+    ];
+    for selection in selections {
+        let toc = list_archive_with_selection(path, selection, &passwords).unwrap();
+        assert_eq!(
+            toc.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            ["copy.txt"]
+        );
+        let contents = extract_archive_to_memory_with_selection(
+            path, selection, &passwords, None, 0, &filters,
+        )
+        .unwrap();
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents["copy.txt"], b"shared content");
+        let destination = dir.path().join(if selection.from.is_some() {
+            "range"
+        } else {
+            "names"
+        });
+        extract_archive_with_selection(
+            path,
+            &destination,
+            ExtractionOptions {
+                dry_run: false,
+                to: selection.to,
+                collision_policy: CollisionPolicy::Rename,
+                existing_policy: ExistingPolicy::Error,
+                restore_metadata: false,
+                restore_symlinks: false,
+                restore_devices: false,
+                strip_top_level: false,
+            },
+            selection,
+            &passwords,
+            None,
+            &filters,
+            ExtractionFrameValidation::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(destination.join("copy.txt")).unwrap(),
+            b"shared content"
+        );
+        assert!(!destination.join("first.txt").exists());
+        assert!(!destination.join("last.txt").exists());
+    }
+
+    let all_names = vec!["*".to_owned()];
+    let selected = list_archive_with_selection(
+        path,
+        CommitSelection {
+            names: &all_names,
+            ..Default::default()
+        },
+        &passwords,
+    )
+    .unwrap();
+    assert_eq!(selected.len(), 2);
+    let tail = list_archive_with_selection(
+        path,
+        CommitSelection {
+            from: Some("00000002"),
+            ..Default::default()
+        },
+        &passwords,
+    )
+    .unwrap();
+    assert_eq!(
+        tail.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        ["copy.txt", "last.txt"]
+    );
+    let invalid_pattern = vec!["[".to_owned()];
+    for selection in [
+        CommitSelection {
+            from: Some("00000003"),
+            to: Some("00000002"),
+            names: &[],
+        },
+        CommitSelection {
+            from: Some("00000009"),
+            ..Default::default()
+        },
+        CommitSelection {
+            to: Some("00000009"),
+            ..Default::default()
+        },
+        CommitSelection {
+            from: Some("00000001"),
+            names: &names,
+            ..Default::default()
+        },
+        CommitSelection {
+            names: &invalid_pattern,
+            ..Default::default()
+        },
+    ] {
+        assert!(list_archive_with_selection(path, selection, &passwords).is_err());
+    }
+}
+
+#[test]
+fn selected_extraction_skips_unrelated_encrypted_data_but_not_required_data() {
+    use zarlib::operations::{
+        CommitSelection, extract_archive_to_memory_with_selection, list_archive_with_selection,
+    };
+
+    for (duplicate, needs_password) in [(false, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("archive.zar");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::write(&first, b"secret data").unwrap();
+        std::fs::write(
+            &second,
+            if duplicate {
+                b"secret data"
+            } else {
+                b"other data!"
+            },
+        )
+        .unwrap();
+        let path = archive.to_str().unwrap();
+        let filters = FilterSet::default();
+        let passwords = PasswordSet::new(Some(b"password".to_vec()));
+        create_archive_with_commit_details(
+            path,
+            &[first],
+            false,
+            EncodingOptions::default(),
+            Some((b"password", ContentAead::Aes256Gcm, EncryptionScope::Data)),
+            None,
+            CreateFilterOptions {
+                input: CreateInputOptions::default(),
+                filters: &filters,
+            },
+            CommitDetails {
+                name: Some("first"),
+                description: None,
+            },
+        )
+        .unwrap();
+        add_archive_with_commit_details(
+            path,
+            &[second],
+            EncodingOptions::default(),
+            None,
+            AddInputOptions::default(),
+            &filters,
+            Some((b"password", ContentAead::Aes256Gcm, EncryptionScope::Data)),
+            &passwords,
+            CommitDetails {
+                name: Some("second"),
+                description: None,
+            },
+        )
+        .unwrap();
+        let references =
+            zarlib::operations::cross_commit_references_with_passwords(path, &passwords).unwrap();
+        assert_eq!(references.len(), usize::from(duplicate));
+        let names = vec!["second".to_owned()];
+        let selection = CommitSelection {
+            names: &names,
+            ..Default::default()
+        };
+        assert_eq!(
+            list_archive_with_selection(path, selection, &PasswordSet::default())
+                .unwrap()
+                .len(),
+            1
+        );
+        let mut second_password = PasswordSet::default();
+        second_password.insert_for_commit(2_u32.to_le_bytes(), b"password".to_vec());
+        let result = extract_archive_to_memory_with_selection(
+            path,
+            selection,
+            &second_password,
+            None,
+            0,
+            &filters,
+        );
+        assert_eq!(result.is_err(), needs_password);
+        let contents = extract_archive_to_memory_with_selection(
+            path, selection, &passwords, None, 0, &filters,
+        )
+        .unwrap();
+        assert_eq!(
+            contents["second"],
+            if duplicate {
+                b"secret data"
+            } else {
+                b"other data!"
+            }
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    let archive = dir.path().join("archive.zar");
+    std::fs::write(&file, b"secret").unwrap();
+    let filters = FilterSet::default();
+    create_archive_with_commit_details(
+        archive.to_str().unwrap(),
+        &[file],
+        false,
+        EncodingOptions::default(),
+        Some((b"password", ContentAead::Aes256Gcm, EncryptionScope::Header)),
+        None,
+        CreateFilterOptions {
+            input: CreateInputOptions::default(),
+            filters: &filters,
+        },
+        CommitDetails {
+            name: Some("hidden"),
+            description: None,
+        },
+    )
+    .unwrap();
+    let names = vec!["*".to_owned()];
+    let selection = CommitSelection {
+        names: &names,
+        ..Default::default()
+    };
+    assert!(
+        list_archive_with_selection(
+            archive.to_str().unwrap(),
+            selection,
+            &PasswordSet::default()
+        )
+        .is_err()
+    );
+    assert_eq!(
+        list_archive_with_selection(
+            archive.to_str().unwrap(),
+            selection,
+            &PasswordSet::new(Some(b"password".to_vec()))
+        )
+        .unwrap()
+        .len(),
+        1
+    );
+}

@@ -578,12 +578,12 @@ staging-time filesystem timestamps, and extraction does not restore them.
   archive and returns commit/block/recovery counts.
 - `info_archive(archive, *, verbose=False)` returns commit size, compression,
   and optional detailed statistics.
-- `list_archive(archive, *, to=None, password=None)` returns the
+- `list_archive(archive, *, from_commit=None, to=None, commit_names=None, password=None)` returns the
   effective TOC as dictionaries.
 - `grep_archive(archive, file_filter, pattern, *, before=0, after=0,
   to=None, password=None, passwords=None)` searches selected files and returns
   grouped matching and context lines; see [Searching archive files](#searching-archive-files).
-- `extract_archive(archive, destination, *, dry_run=False, to=None,
+- `extract_archive(archive, destination, *, dry_run=False, from_commit=None, to=None, commit_names=None,
   password=None, collision="rename", existing="error", restore_metadata=False,
   restore_symlinks=False, restore_devices=False, include_files=None,
   exclude_files=None, include_folders=None, exclude_folders=None)` extracts
@@ -593,7 +593,7 @@ staging-time filesystem timestamps, and extraction does not restore them.
   metadata as a dictionary.
 - `update_custom_metadata(archive, *, set=None, remove=None)` sets and/or
   removes custom metadata keys and appends a metadata-only commit.
-- `extract_archive_to_memory(archive, *, to=None, password=None,
+- `extract_archive_to_memory(archive, *, from_commit=None, to=None, commit_names=None, password=None,
   size_limit=None, offset=0, include_files=None, exclude_files=None,
   include_folders=None, exclude_folders=None)` returns a dictionary mapping
   archive-relative regular-file paths to `bytes`. The same `offset` is applied
@@ -601,6 +601,12 @@ staging-time filesystem timestamps, and extraction does not restore them.
   offset. Files are returned even when the offset is past end-of-file, in
   which case their value is `b""`. Directories, symlinks, pipes, and devices
   are omitted.
+
+For list and extraction, `from_commit` and `to` specify inclusive commit IDs,
+or `commit_names` supplies fnmatch patterns instead of a range. Only changes
+from selected commits are applied; unnamed commits do not match names. Earlier
+commits may supply referenced data. Matching names requires passwords for
+encrypted headers. Extraction does not validate unselected, unreferenced data.
 
 Password arguments accept `bytes` (or `None`). Input paths and destinations
 accept strings and `pathlib.Path` values. Include/exclude arguments are

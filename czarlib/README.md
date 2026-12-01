@@ -162,12 +162,20 @@ The output shapes follow the corresponding Python API:
 | `check_archive` | `archive` | `recover`, `password`, `passwords` |
 | `info_archive` | `archive` | `verbose`, `password`, `passwords` |
 | `cross_commit_references` | `archive` | `password`, `passwords` |
-| `list_archive` | `archive` | `to`, `password`, `passwords` |
+| `list_archive` | `archive` | `from`, `to`, `commit_names`, `password`, `passwords` |
 | `diff_archive` | `archive`, `start`, `end` | `password`, `passwords` |
 | `update_commit_details` | `archive`, `commit` | `name`, `description`, `password`, `passwords` |
 | `grep_archive` | `archive`, `file_filter`, `pattern` | `before`, `after`, `to`, `password`, `passwords` |
-| `extract_archive` | `archive`, `destination` | `dry_run`, `to`, `password`, `passwords`, `collision`, `existing`, `restore_metadata`, `restore_symlinks`, `restore_devices`, file/folder filters |
-| `extract_archive_to_memory` | `archive` | `to`, `password`, `passwords`, `size_limit`, `offset`, file/folder filters |
+| `extract_archive` | `archive`, `destination` | `dry_run`, `from`, `to`, `commit_names`, `password`, `passwords`, `collision`, `existing`, `restore_metadata`, `restore_symlinks`, `restore_devices`, file/folder filters |
+| `extract_archive_to_memory` | `archive` | `from`, `to`, `commit_names`, `password`, `passwords`, `size_limit`, `offset`, file/folder filters |
+
+These three operations accept an inclusive commit range using `from` and/or
+`to`, or `commit_names`, an array of fnmatch patterns (not combined with the
+range). Only selected commits' changes are applied; unnamed commits do not
+match name patterns. Earlier commits may supply referenced data. Matching
+names requires passwords for encrypted headers. Extraction does not validate
+unselected, unreferenced data. These JSON fields are shared by the C++, Go,
+C#, Java, Lua, and WASI JSON interfaces.
 
 `diff_archive` compares complete commit snapshots. It returns an object with
 `added`, `removed`, and `changed` objects keyed by archive path. Each value

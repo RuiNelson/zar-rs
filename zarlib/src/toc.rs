@@ -223,7 +223,7 @@ impl Toc {
         commit: [u8; 4],
         changes: &[TocChange],
     ) -> Result<(), TocError> {
-        self.apply_archive_commit_inner(commit, changes, false)
+        self.apply_archive_commit_inner(commit, changes, false, true)
     }
 
     pub(crate) fn apply_overlay_commit(
@@ -231,7 +231,16 @@ impl Toc {
         commit: [u8; 4],
         changes: &[TocChange],
     ) -> Result<(), TocError> {
-        self.apply_archive_commit_inner(commit, changes, true)
+        self.apply_archive_commit_inner(commit, changes, true, true)
+    }
+
+    pub(crate) fn apply_selected_archive_commit(
+        &mut self,
+        commit: [u8; 4],
+        changes: &[TocChange],
+        selected: bool,
+    ) -> Result<(), TocError> {
+        self.apply_archive_commit_inner(commit, changes, false, selected)
     }
 
     fn apply_archive_commit_inner(
@@ -239,40 +248,45 @@ impl Toc {
         commit: [u8; 4],
         changes: &[TocChange],
         allow_overlay_collision: bool,
+        selected: bool,
     ) -> Result<(), TocError> {
         let collision = self.sources.contains_key(&commit);
         if collision && !allow_overlay_collision {
             return Err(TocError::DuplicateCommitId(commit));
         }
-        for change in changes {
-            if let TocChange::PutFile { path, entry } = change
-                && let Some(source) = entry.source_commit
-            {
-                let mut expected = entry.clone();
-                expected.source_commit = None;
-                if self.ambiguous_sources.contains(&source)
-                    || (collision && source == commit)
-                    || !self
-                        .sources
-                        .get(&source)
-                        .is_some_and(|entries| entries.contains(&expected))
+        if selected {
+            for change in changes {
+                if let TocChange::PutFile { path, entry } = change
+                    && let Some(source) = entry.source_commit
                 {
-                    return Err(TocError::InvalidSourceCommit {
-                        path: path.clone(),
-                        commit: source,
-                    });
+                    let mut expected = entry.clone();
+                    expected.source_commit = None;
+                    if self.ambiguous_sources.contains(&source)
+                        || (collision && source == commit)
+                        || !self
+                            .sources
+                            .get(&source)
+                            .is_some_and(|entries| entries.contains(&expected))
+                    {
+                        return Err(TocError::InvalidSourceCommit {
+                            path: path.clone(),
+                            commit: source,
+                        });
+                    }
                 }
             }
         }
-        self.apply_commit(changes)?;
-        for change in changes {
-            if let TocChange::PutFile { path, entry } = change {
-                self.file_origins
-                    .insert(path.clone(), entry.source_commit.unwrap_or(commit));
+        if selected {
+            self.apply_commit(changes)?;
+            for change in changes {
+                if let TocChange::PutFile { path, entry } = change {
+                    self.file_origins
+                        .insert(path.clone(), entry.source_commit.unwrap_or(commit));
+                }
             }
+            self.file_origins
+                .retain(|path, _| matches!(self.entries.get(path), Some(TocEntry::File(_))));
         }
-        self.file_origins
-            .retain(|path, _| matches!(self.entries.get(path), Some(TocEntry::File(_))));
         let entries = changes
             .iter()
             .filter_map(|change| match change {
@@ -425,7 +439,7 @@ fn apply_change(
             Some(TocEntry::Directory) => return Err(TocError::WrongEntryKind(path.clone())),
         },
         TocChange::RemoveDirectory { path } => match entries.get(path) {
-            None => {}
+            None => entries.retain(|existing, _| !is_descendant(existing, path)),
             Some(
                 TocEntry::File(_)
                 | TocEntry::Symlink { .. }
@@ -610,6 +624,20 @@ mod tests {
         );
         assert!(toc.get(&path("docs/old.txt")).is_none());
         assert!(toc.get(&path("docs/new.txt")).is_none());
+    }
+
+    #[test]
+    fn directory_tombstone_removes_descendants_without_directory_entry() {
+        let mut toc = Toc::default();
+        toc.apply_commit(&[
+            TocChange::PutFile {
+                path: path("docs/file"),
+                entry: file(1, &[0]),
+            },
+            TocChange::RemoveDirectory { path: path("docs") },
+        ])
+        .unwrap();
+        assert!(toc.is_empty());
     }
 
     #[test]

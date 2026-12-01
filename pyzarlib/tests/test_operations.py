@@ -22,6 +22,28 @@ def test_commit_details_create_update_remove(tmp_path: Path) -> None:
         pyzarlib.update_commit_details(archive, "00000001", name="x", remove_name=True)
 
 
+def test_commit_selection_for_list_and_extraction(tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    archive = tmp_path / "archive.zar"
+    first.write_bytes(b"same")
+    second.write_bytes(b"same")
+    pyzarlib.create_archive(archive, [first], commit_name="first")
+    pyzarlib.add_archive(archive, [second], commit_name="backup_1")
+    for index, selection in enumerate((
+        {"from_commit": "00000002", "to": "00000002"},
+        {"commit_names": ["backup_*"]},
+    )):
+        assert [entry["path"] for entry in pyzarlib.list_archive(archive, **selection)] == ["second"]
+        assert pyzarlib.extract_archive_to_memory(archive, **selection) == {"second": b"same"}
+        destination = tmp_path / str(index)
+        pyzarlib.extract_archive(archive, destination, **selection)
+        assert (destination / "second").read_bytes() == b"same"
+        assert not (destination / "first").exists()
+    with pytest.raises(RuntimeError):
+        pyzarlib.list_archive(archive, from_commit="00000001", commit_names=["*"])
+
+
 def test_diff_archive_returns_directional_size_maps(tmp_path: Path) -> None:
     source = tmp_path / "input.txt"
     archive = tmp_path / "diff.zar"

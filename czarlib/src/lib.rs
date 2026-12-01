@@ -549,9 +549,15 @@ fn references(request: &Value) -> Result<Value, String> {
 
 fn list(request: &Value) -> Result<Value, String> {
     let passwords = passwords(request)?;
-    let toc = operations::list_archive_with_passwords(
+    let names = string_list(request, "commit_names")?;
+    let selection = operations::CommitSelection {
+        from: optional_string(request, "from")?,
+        to: optional_string(request, "to")?,
+        names: &names,
+    };
+    let toc = operations::list_archive_with_selection(
         required_string(request, "archive")?,
-        optional_string(request, "to")?,
+        selection,
         &passwords,
     )
     .map_err(|error| error.to_string())?;
@@ -687,23 +693,43 @@ fn extract(request: &Value) -> Result<Value, String> {
     let filters = filters(request)?;
     let passwords = passwords(request)?;
     let dry_run = bool_option(request, "dry_run", false)?;
-    let plan = operations::extract_archive_with_passwords_progress_and_filters(
-        archive,
-        &destination,
-        ExtractionOptions {
-            dry_run,
-            to: optional_string(request, "to")?,
-            collision_policy: collision_policy(request)?,
-            existing_policy: existing_policy(request)?,
-            restore_metadata: bool_option(request, "restore_metadata", false)?,
-            restore_symlinks: bool_option(request, "restore_symlinks", false)?,
-            restore_devices: bool_option(request, "restore_devices", false)?,
-            strip_top_level: bool_option(request, "strip_top_level", false)?,
-        },
-        &passwords,
-        None,
-        &filters,
-    )
+    let names = string_list(request, "commit_names")?;
+    let selection = operations::CommitSelection {
+        from: optional_string(request, "from")?,
+        to: optional_string(request, "to")?,
+        names: &names,
+    };
+    let options = ExtractionOptions {
+        dry_run,
+        to: selection.to,
+        collision_policy: collision_policy(request)?,
+        existing_policy: existing_policy(request)?,
+        restore_metadata: bool_option(request, "restore_metadata", false)?,
+        restore_symlinks: bool_option(request, "restore_symlinks", false)?,
+        restore_devices: bool_option(request, "restore_devices", false)?,
+        strip_top_level: bool_option(request, "strip_top_level", false)?,
+    };
+    let plan = if selection.from.is_some() || !names.is_empty() {
+        operations::extract_archive_with_selection(
+            archive,
+            &destination,
+            options,
+            selection,
+            &passwords,
+            None,
+            &filters,
+            Default::default(),
+        )
+    } else {
+        operations::extract_archive_with_passwords_progress_and_filters(
+            archive,
+            &destination,
+            options,
+            &passwords,
+            None,
+            &filters,
+        )
+    }
     .map_err(|error| error.to_string())?;
     let files = plan
         .files
@@ -750,10 +776,15 @@ fn extract(request: &Value) -> Result<Value, String> {
 fn extract_to_memory(request: &Value) -> Result<Value, String> {
     let filters = filters(request)?;
     let passwords = passwords(request)?;
+    let names = string_list(request, "commit_names")?;
     let files =
-        operations::extract_archive_to_memory_with_passwords_and_filters(
+        operations::extract_archive_to_memory_with_selection(
             required_string(request, "archive")?,
-            optional_string(request, "to")?,
+            operations::CommitSelection {
+                from: optional_string(request, "from")?,
+                to: optional_string(request, "to")?,
+                names: &names,
+            },
             &passwords,
             match request.get("size_limit") {
                 None | Some(Value::Null) => None,
@@ -895,6 +926,7 @@ pub unsafe extern "C" fn czarlib_string_free(value: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::execute_json;
+    use serde_json::{Value, json};
     use std::io::Write;
 
     #[test]
@@ -950,6 +982,67 @@ mod tests {
             execute_json(
                 "diff_archive",
                 r#"{"archive":"missing","start":"bad","end":"bad"}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn commit_selection_json_lists_and_extracts_referenced_content() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        let archive = directory.path().join("archive.zar");
+        std::fs::write(&first, b"same").unwrap();
+        std::fs::write(&second, b"same").unwrap();
+        execute_json(
+            "create_archive",
+            &json!({
+                "archive": archive, "paths": [first], "commit_name": "first"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        execute_json(
+            "add_archive",
+            &json!({
+                "archive": archive, "paths": [second], "commit_name": "backup_1"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for request in [
+            json!({"archive": archive, "from": "00000002", "to": "00000002"}),
+            json!({"archive": archive, "commit_names": ["backup_*"]}),
+        ] {
+            let list: Value =
+                serde_json::from_str(&execute_json("list_archive", &request.to_string()).unwrap())
+                    .unwrap();
+            assert_eq!(list.as_array().unwrap().len(), 1);
+            assert_eq!(list[0]["path"], "second");
+            let memory: Value = serde_json::from_str(
+                &execute_json("extract_archive_to_memory", &request.to_string()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(memory, json!({"second": [115, 97, 109, 101]}));
+            let destination = directory.path().join(if request.get("from").is_some() {
+                "range"
+            } else {
+                "names"
+            });
+            let mut disk_request = request;
+            disk_request["destination"] = json!(destination);
+            execute_json("extract_archive", &disk_request.to_string()).unwrap();
+            assert_eq!(std::fs::read(destination.join("second")).unwrap(), b"same");
+            assert!(!destination.join("first").exists());
+        }
+        assert!(
+            execute_json(
+                "list_archive",
+                &json!({
+                    "archive": archive, "commit_names": [4]
+                })
+                .to_string()
             )
             .is_err()
         );

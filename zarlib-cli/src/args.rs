@@ -903,6 +903,17 @@ pub(crate) enum Command {
         )]
         to: Option<String>,
         #[arg(
+            long,
+            value_name = "COMMIT_ID",
+            conflicts_with = "commit_names",
+            help = "First commit to include (8 hex digits, inclusive)"
+        )]
+        from: Option<String>,
+        #[arg(long = "commit-name", value_name = "PATTERN", action = clap::ArgAction::Append,
+            conflicts_with_all = ["from", "to"],
+            help = "Include commits whose names match this fnmatch pattern; may be repeated")]
+        commit_names: Vec<String>,
+        #[arg(
             short = 'v',
             long,
             help = "Show replaced files and commits skipped for missing passwords"
@@ -978,6 +989,17 @@ pub(crate) enum Command {
             help = "Extract archive state as of this commit ID (8 hex digits)"
         )]
         to: Option<String>,
+        #[arg(
+            long,
+            value_name = "COMMIT_ID",
+            conflicts_with = "commit_names",
+            help = "First commit to include (8 hex digits, inclusive)"
+        )]
+        from: Option<String>,
+        #[arg(long = "commit-name", value_name = "PATTERN", action = clap::ArgAction::Append,
+            conflicts_with_all = ["from", "to"],
+            help = "Include commits whose names match this fnmatch pattern; may be repeated")]
+        commit_names: Vec<String>,
         #[arg(
             long,
             value_name = "POLICY",

@@ -514,8 +514,39 @@ pub fn extract_archive_to_memory_with_passwords_and_filters(
     offset: u64,
     filters: &FilterSet,
 ) -> Result<HashMap<String, Vec<u8>>, Box<dyn std::error::Error>> {
-    let (toc, extraction_sources, _) =
-        load_extraction_state_with_passwords(archive, to, passwords)?;
+    extract_archive_to_memory_with_selection(
+        archive,
+        super::CommitSelection {
+            to,
+            ..Default::default()
+        },
+        passwords,
+        size_limit,
+        offset,
+        filters,
+    )
+}
+
+/// Extracts files from the selected commits into memory.
+pub fn extract_archive_to_memory_with_selection(
+    archive: &str,
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+    size_limit: Option<u64>,
+    offset: u64,
+    filters: &FilterSet,
+) -> Result<HashMap<String, Vec<u8>>, Box<dyn std::error::Error>> {
+    let mut file = File::open(archive)?;
+    let headers = load_selected_extraction_headers(&mut file, selection, passwords, None)?;
+    let (toc, extraction_sources, _) = load_extraction_state_from_reader(
+        &mut file,
+        selection.to,
+        passwords,
+        None,
+        None,
+        Some(headers),
+        false,
+    )?;
     let toc = filters.filter_toc(&toc)?;
     let mut archive_file = File::open(archive)?;
     let mut files = HashMap::new();
@@ -1276,6 +1307,42 @@ pub fn extract_archive_with_validation_options(
         ExtractionPreparation::Validate {
             passwords,
             skip_unselected_frame_validation: validation.skip_unselected,
+            selection: None,
+        },
+        validation.validate_on_read,
+    )
+}
+
+/// Extracts the changes from an inclusive commit range or matching commit names.
+#[allow(clippy::too_many_arguments)]
+pub fn extract_archive_with_selection(
+    archive: &str,
+    destination: &Path,
+    options: ExtractionOptions<'_>,
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+    progress: Option<&dyn Progress>,
+    filters: &FilterSet,
+    validation: ExtractionFrameValidation,
+) -> Result<ExtractionPlan, Box<dyn std::error::Error>> {
+    if options.to.is_some() && options.to != selection.to {
+        return Err(
+            "extraction options and commit selection specify different last commits".into(),
+        );
+    }
+    if import_archive_kind(Path::new(archive)).is_some() {
+        return Err("commit selection is only supported for ZAR archives".into());
+    }
+    extract_archive_impl(
+        archive,
+        destination,
+        options,
+        progress,
+        filters,
+        ExtractionPreparation::Validate {
+            passwords,
+            skip_unselected_frame_validation: validation.skip_unselected,
+            selection: Some(selection),
         },
         validation.validate_on_read,
     )
@@ -1285,6 +1352,7 @@ enum ExtractionPreparation<'a> {
     Validate {
         passwords: &'a PasswordSet,
         skip_unselected_frame_validation: bool,
+        selection: Option<super::CommitSelection<'a>>,
     },
     Prepared(&'a LoadedExtractionState),
 }
@@ -1299,12 +1367,13 @@ fn extract_archive_impl(
     validate_blocks: bool,
 ) -> Result<ExtractionPlan, Box<dyn std::error::Error>> {
     let default_passwords = PasswordSet::default();
-    let (passwords, skip_unselected_frame_validation, prepared) = match preparation {
+    let (passwords, skip_unselected_frame_validation, selection, prepared) = match preparation {
         ExtractionPreparation::Validate {
             passwords,
             skip_unselected_frame_validation,
-        } => (passwords, skip_unselected_frame_validation, None),
-        ExtractionPreparation::Prepared(state) => (&default_passwords, false, Some(state)),
+            selection,
+        } => (passwords, skip_unselected_frame_validation, selection, None),
+        ExtractionPreparation::Prepared(state) => (&default_passwords, false, None, Some(state)),
     };
     if let Some(kind) = import_archive_kind(Path::new(archive)) {
         return extract_external_archive(
@@ -1345,9 +1414,12 @@ fn extract_archive_impl(
     let archive_size = File::open(archive)?.metadata()?.len().saturating_sub(4);
     progress.start_phase("Reading archive headers", archive_size.max(1));
     let headers = if prepared.is_none() {
-        Some(load_extraction_headers(
+        Some(load_selected_extraction_headers(
             &mut File::open(archive)?,
-            to,
+            selection.unwrap_or(super::CommitSelection {
+                to,
+                ..Default::default()
+            }),
             passwords,
             Some(&progress),
         )?)
@@ -2246,11 +2318,41 @@ struct ExtractionCommit {
     dek: Option<Zeroizing<[u8; DEK_SIZE]>>,
     data_start: u64,
     header_size: u64,
+    selected: bool,
 }
 
 struct ExtractionHeaders {
     toc: Toc,
     commits: Vec<ExtractionCommit>,
+}
+
+/// Builds a table of contents by applying only the selected commits.
+///
+/// Earlier commits remain available as sources for cross-commit file references.
+pub fn list_archive_with_selection(
+    archive: &str,
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+) -> Result<Toc, Box<dyn std::error::Error>> {
+    let mut file = File::open(archive)?;
+    Ok(load_selected_extraction_headers(&mut file, selection, passwords, None)?.toc)
+}
+
+/// Returns IDs of selected commits in archive order.
+pub fn selected_commit_ids(
+    archive: &str,
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+) -> Result<Vec<[u8; 4]>, Box<dyn std::error::Error>> {
+    let mut file = File::open(archive)?;
+    Ok(
+        load_selected_extraction_headers(&mut file, selection, passwords, None)?
+            .commits
+            .into_iter()
+            .filter(|commit| commit.selected)
+            .map(|commit| commit.validated.commit_header.commit_id)
+            .collect(),
+    )
 }
 
 /// An unlocked, reusable archive header for searches.
@@ -2557,6 +2659,25 @@ fn load_extraction_headers(
     passwords: &PasswordSet,
     progress: Option<&ProgressReporter<'_>>,
 ) -> Result<ExtractionHeaders, Box<dyn std::error::Error>> {
+    load_selected_extraction_headers(
+        file,
+        super::CommitSelection {
+            to,
+            ..Default::default()
+        },
+        passwords,
+        progress,
+    )
+}
+
+fn load_selected_extraction_headers(
+    file: &mut (impl Read + Seek),
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+    progress: Option<&ProgressReporter<'_>>,
+) -> Result<ExtractionHeaders, Box<dyn std::error::Error>> {
+    let to = selection.to;
+    let mut selector = super::commit_selection::CommitSelector::new(selection)?;
     let requested_id = to.map(parse_commit_id).transpose()?;
     let mut toc = Toc::default();
     let mut commits = Vec::new();
@@ -2574,6 +2695,7 @@ fn load_extraction_headers(
         }
         if stopped_at_to {
             let (commit, _, next) = read_commit_at_offset_from_reader(file, offset, limits)?;
+            selector.observe(commit.commit_id, None)?;
             if requested_id == Some(commit.commit_id) {
                 return Err("--to commit ID is ambiguous".into());
             }
@@ -2604,8 +2726,9 @@ fn load_extraction_headers(
                 u32::from_le_bytes(commit.commit_id)
             ));
         }
+        let selected = selector.observe(commit.commit_id, validated.logical_header.as_ref())?;
         if let Some(header) = validated.logical_header.as_ref() {
-            toc.apply_archive_commit(commit.commit_id, &header.changes)?;
+            toc.apply_selected_archive_commit(commit.commit_id, &header.changes, selected)?;
         } else if !validated.encryption.is_header_encrypted() {
             return Err("commit header is missing its logical header".into());
         }
@@ -2618,12 +2741,14 @@ fn load_extraction_headers(
             dek,
             data_start,
             header_size,
+            selected,
         });
         offset = u64::from_le_bytes(next_bytes);
     }
     if requested_id.is_some() && !matched_to {
         return Err("--to commit ID was not found".into());
     }
+    selector.finish()?;
     Ok(ExtractionHeaders { toc, commits })
 }
 
@@ -2633,7 +2758,9 @@ fn referenced_blocks(
 ) -> HashMap<[u8; 4], HashSet<u32>> {
     let mut references = HashMap::<[u8; 4], HashSet<u32>>::new();
     for commit in commits {
-        if let Some(header) = commit.validated.logical_header.as_ref() {
+        if commit.selected
+            && let Some(header) = commit.validated.logical_header.as_ref()
+        {
             for change in &header.changes {
                 if let TocChange::PutFile { path, entry } = change
                     && let Some(source) = entry.source_commit
@@ -2714,6 +2841,7 @@ fn load_extraction_state_from_reader(
         dek,
         data_start,
         header_size,
+        selected,
     } in commits
     {
         if let Some(progress) = progress {
@@ -2740,6 +2868,14 @@ fn load_extraction_state_from_reader(
             progressed_header_bytes = header_bytes_read;
             continue;
         };
+        if !selected && !references.contains_key(&commit_header.commit_id) {
+            if let Some(progress) = progress {
+                progress.inc(header_bytes_read.saturating_sub(progressed_header_bytes));
+                progress.inc(commit_header.data_section_size);
+            }
+            progressed_header_bytes = header_bytes_read;
+            continue;
+        }
         if validated.encryption.is_data_encrypted() && dek.is_none() {
             return Err("cannot extract a data-encrypted commit without a password".into());
         }
@@ -2927,6 +3063,18 @@ fn load_extraction_state_from_reader(
         }
 
         Toc::check_available_blocks(&header.changes, &block_indices)?;
+        if !selected {
+            if let Some(wanted) = references.get(&commit_header.commit_id) {
+                historical_blocks.insert(
+                    commit_header.commit_id,
+                    blocks
+                        .into_iter()
+                        .filter(|(index, _)| wanted.contains(index))
+                        .collect(),
+                );
+            }
+            continue;
+        }
         {
             for change in &header.changes {
                 if let TocChange::PutFile { path, entry } = change {

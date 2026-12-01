@@ -5,6 +5,14 @@ until a version is released.
 
 ## Unreleased
 
+## 0.19.0 - 2026-12-??
+
+### Added
+
+- Added inclusive commit-range and commit-name pattern selection for listing
+  and extraction in zarlib, zarc, and the language bindings. Unnamed commits
+  are excluded from name matches, and earlier commits can supply referenced data.
+
 ### Changed
 
 - Accelerated archive checks by verifying blocks in parallel and reusing

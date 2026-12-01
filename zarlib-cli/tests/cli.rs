@@ -159,6 +159,85 @@ fn commit_details_create_edit_and_remove() {
     assert!(!invalid.status.success());
 }
 
+#[test]
+fn list_and_extract_select_commit_range_or_names() {
+    let dir = TestDirectory::new();
+    let archive = dir.path().join("archive.zar");
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::write(&first, b"same").unwrap();
+    std::fs::write(&second, b"same").unwrap();
+    let archive = archive.to_str().unwrap();
+    for args in [
+        vec![
+            "create",
+            archive,
+            first.to_str().unwrap(),
+            "--commit-name",
+            "first",
+            "--no-progress",
+        ],
+        vec![
+            "add",
+            archive,
+            second.to_str().unwrap(),
+            "--commit-name",
+            "backup_1",
+            "--no-progress",
+        ],
+    ] {
+        let output = zarc(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for selector in [
+        vec!["--from", "00000002", "--to", "00000002"],
+        vec!["--commit-name", "backup_*"],
+    ] {
+        let mut args = vec!["list", archive];
+        args.extend(&selector);
+        args.push("--verbose");
+        let output = zarc(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("second\t4 bytes"));
+        assert!(!stdout.contains("first\t"));
+        let destination = dir.path().join(if selector[0] == "--from" {
+            "range"
+        } else {
+            "names"
+        });
+        let mut args = vec![
+            "extract",
+            archive,
+            "--no-progress",
+            "--output",
+            destination.to_str().unwrap(),
+        ];
+        args.extend(selector);
+        let output = zarc(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read(destination.join("second")).unwrap(), b"same");
+        assert!(!destination.join("first").exists());
+    }
+    assert!(
+        !zarc(["list", archive, "--from", "00000001", "--commit-name", "*"])
+            .status
+            .success()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn cli_edits_encrypted_commit_details() {

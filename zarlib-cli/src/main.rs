@@ -141,6 +141,15 @@ fn list_diagnostics(
     to: Option<&str>,
     passwords: &PasswordSet,
 ) -> Result<ListDiagnostics, Box<dyn std::error::Error>> {
+    list_diagnostics_selected(archive, to, passwords, None)
+}
+
+fn list_diagnostics_selected(
+    archive: &str,
+    to: Option<&str>,
+    passwords: &PasswordSet,
+    selected: Option<&[[u8; 4]]>,
+) -> Result<ListDiagnostics, Box<dyn std::error::Error>> {
     let requested_id = to.map(parse_commit_id).transpose()?;
     let mut file = std::fs::File::open(archive)?;
     let mut header_offset = zarlib::ContainerHeader::read_from(&mut file)?.first_header_offset;
@@ -162,6 +171,10 @@ fn list_diagnostics(
         if !stopped_at_to {
             file.seek(std::io::SeekFrom::Start(header_offset))?;
             let (validated, _) = read_header_with_passwords(&mut file, limits, passwords)?;
+            if selected.is_some_and(|ids| !ids.contains(&validated.commit_header.commit_id)) {
+                header_offset = next_header_offset;
+                continue;
+            }
             if let Some(header) = validated.logical_header {
                 for change in header.changes {
                     match change {
@@ -1867,6 +1880,8 @@ fn execute(cli: Cli) -> Result<u8, Box<dyn std::error::Error>> {
         Command::List {
             archive,
             to,
+            from,
+            commit_names,
             password,
             password_for,
             verbose,
@@ -1877,7 +1892,17 @@ fn execute(cli: Cli) -> Result<u8, Box<dyn std::error::Error>> {
             filelist,
         } => {
             let passwords = prompt_password_set(password, &password_for)?;
-            let toc = list_archive_with_passwords(&archive, to.as_deref(), &passwords)?;
+            let selection = CommitSelection {
+                from: from.as_deref(),
+                to: to.as_deref(),
+                names: &commit_names,
+            };
+            let is_selected = from.is_some() || !commit_names.is_empty();
+            let toc = if is_selected {
+                list_archive_with_selection(&archive, selection, &passwords)?
+            } else {
+                list_archive_with_passwords(&archive, to.as_deref(), &passwords)?
+            };
             let filters = FilterSet::from_patterns(
                 &include_files,
                 &exclude_files,
@@ -1908,14 +1933,17 @@ fn execute(cli: Cli) -> Result<u8, Box<dyn std::error::Error>> {
                 }
             }
             if verbose {
-                print!(
-                    "{}",
-                    render_list_diagnostics(&list_diagnostics(
-                        &archive,
-                        to.as_deref(),
-                        &passwords,
-                    )?)
-                );
+                let selected = if is_selected {
+                    Some(selected_commit_ids(&archive, selection, &passwords)?)
+                } else {
+                    None
+                };
+                let diagnostics = if let Some(selected) = selected.as_deref() {
+                    list_diagnostics_selected(&archive, to.as_deref(), &passwords, Some(selected))?
+                } else {
+                    list_diagnostics(&archive, to.as_deref(), &passwords)?
+                };
+                print!("{}", render_list_diagnostics(&diagnostics));
             }
             let elapsed = start.elapsed();
             println!("Time: {}", format_duration(elapsed));
@@ -1925,6 +1953,8 @@ fn execute(cli: Cli) -> Result<u8, Box<dyn std::error::Error>> {
             archive,
             output: destination,
             to,
+            from,
+            commit_names,
             collision,
             existing,
             dry_run,
@@ -1963,27 +1993,46 @@ fn execute(cli: Cli) -> Result<u8, Box<dyn std::error::Error>> {
                 std::path::Path::new(&archive),
                 &progress_callback,
             );
-            let plan = extract_archive_with_validation_options(
-                &archive,
-                &destination,
-                ExtractionOptions {
-                    dry_run,
-                    to: to.as_deref(),
-                    collision_policy: collision,
-                    existing_policy: existing,
-                    restore_metadata: metadata,
-                    restore_symlinks: symlinks,
-                    restore_devices: devices,
-                    strip_top_level,
-                },
-                &passwords,
-                Some(&progress_callback as &dyn Progress),
-                &filters,
-                ExtractionFrameValidation {
-                    validate_on_read,
-                    ..Default::default()
-                },
-            )?;
+            let options = ExtractionOptions {
+                dry_run,
+                to: to.as_deref(),
+                collision_policy: collision,
+                existing_policy: existing,
+                restore_metadata: metadata,
+                restore_symlinks: symlinks,
+                restore_devices: devices,
+                strip_top_level,
+            };
+            let validation = ExtractionFrameValidation {
+                validate_on_read,
+                ..Default::default()
+            };
+            let plan = if from.is_some() || !commit_names.is_empty() {
+                extract_archive_with_selection(
+                    &archive,
+                    &destination,
+                    options,
+                    CommitSelection {
+                        from: from.as_deref(),
+                        to: to.as_deref(),
+                        names: &commit_names,
+                    },
+                    &passwords,
+                    Some(&progress_callback as &dyn Progress),
+                    &filters,
+                    validation,
+                )?
+            } else {
+                extract_archive_with_validation_options(
+                    &archive,
+                    &destination,
+                    options,
+                    &passwords,
+                    Some(&progress_callback as &dyn Progress),
+                    &filters,
+                    validation,
+                )?
+            };
             if dry_run {
                 for line in format_extraction_plan(&plan) {
                     println!("{line}");

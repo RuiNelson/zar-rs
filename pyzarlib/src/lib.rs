@@ -627,20 +627,31 @@ fn cross_commit_references(
 }
 
 #[pyfunction]
-#[pyo3(signature = (archive, *, to = None, password = None, passwords = None))]
+#[pyo3(signature = (archive, *, from_commit = None, to = None, commit_names = None, password = None, passwords = None))]
 fn list_archive(
     py: Python<'_>,
     archive: PathBuf,
+    from_commit: Option<String>,
     to: Option<String>,
+    commit_names: Option<Vec<String>>,
     password: Option<Vec<u8>>,
     passwords: Option<HashMap<String, Vec<u8>>>,
 ) -> PyResult<Bound<'_, PyList>> {
     let archive = archive_string(archive)?;
     let passwords = password_set(password, passwords)?;
+    let names = commit_names.unwrap_or_default();
     let toc = py
         .detach(|| {
-            operations::list_archive_with_passwords(&archive, to.as_deref(), &passwords)
-                .map_err(|error| error.to_string())
+            operations::list_archive_with_selection(
+                &archive,
+                operations::CommitSelection {
+                    from: from_commit.as_deref(),
+                    to: to.as_deref(),
+                    names: &names,
+                },
+                &passwords,
+            )
+            .map_err(|error| error.to_string())
         })
         .map_err(runtime_error)?;
     toc_dicts(py, toc)
@@ -738,7 +749,9 @@ fn grep_archive<'py>(
     destination,
     *,
     dry_run = false,
+    from_commit = None,
     to = None,
+    commit_names = None,
     password = None,
     passwords = None,
     collision = "rename",
@@ -757,7 +770,9 @@ fn extract_archive<'py>(
     archive: PathBuf,
     destination: PathBuf,
     dry_run: bool,
+    from_commit: Option<String>,
     to: Option<String>,
+    commit_names: Option<Vec<String>>,
     password: Option<Vec<u8>>,
     passwords: Option<HashMap<String, Vec<u8>>>,
     collision: &str,
@@ -780,25 +795,44 @@ fn extract_archive<'py>(
         exclude_folders,
     )?;
     let passwords = password_set(password, passwords)?;
+    let names = commit_names.unwrap_or_default();
     let plan = py
         .detach(|| {
-            operations::extract_archive_with_passwords_progress_and_filters(
-                &archive,
-                &destination,
-                ExtractionOptions {
-                    dry_run,
-                    to: to.as_deref(),
-                    collision_policy,
-                    existing_policy,
-                    restore_metadata,
-                    restore_symlinks,
-                    restore_devices,
-                    strip_top_level: false,
-                },
-                &passwords,
-                None,
-                &filters,
-            )
+            let options = ExtractionOptions {
+                dry_run,
+                to: to.as_deref(),
+                collision_policy,
+                existing_policy,
+                restore_metadata,
+                restore_symlinks,
+                restore_devices,
+                strip_top_level: false,
+            };
+            if from_commit.is_some() || !names.is_empty() {
+                operations::extract_archive_with_selection(
+                    &archive,
+                    &destination,
+                    options,
+                    operations::CommitSelection {
+                        from: from_commit.as_deref(),
+                        to: to.as_deref(),
+                        names: &names,
+                    },
+                    &passwords,
+                    None,
+                    &filters,
+                    Default::default(),
+                )
+            } else {
+                operations::extract_archive_with_passwords_progress_and_filters(
+                    &archive,
+                    &destination,
+                    options,
+                    &passwords,
+                    None,
+                    &filters,
+                )
+            }
             .map_err(|error| error.to_string())
         })
         .map_err(runtime_error)?;
@@ -847,7 +881,9 @@ fn extract_archive<'py>(
 #[pyo3(signature = (
     archive,
     *,
+    from_commit = None,
     to = None,
+    commit_names = None,
     password = None,
     passwords = None,
     size_limit = None,
@@ -861,7 +897,9 @@ fn extract_archive<'py>(
 fn extract_archive_to_memory(
     py: Python<'_>,
     archive: PathBuf,
+    from_commit: Option<String>,
     to: Option<String>,
+    commit_names: Option<Vec<String>>,
     password: Option<Vec<u8>>,
     passwords: Option<HashMap<String, Vec<u8>>>,
     size_limit: Option<u64>,
@@ -879,11 +917,16 @@ fn extract_archive_to_memory(
         exclude_folders,
     )?;
     let passwords = password_set(password, passwords)?;
+    let names = commit_names.unwrap_or_default();
     let files = py
         .detach(|| {
-            operations::extract_archive_to_memory_with_passwords_and_filters(
+            operations::extract_archive_to_memory_with_selection(
                 &archive,
-                to.as_deref(),
+                operations::CommitSelection {
+                    from: from_commit.as_deref(),
+                    to: to.as_deref(),
+                    names: &names,
+                },
                 &passwords,
                 size_limit,
                 offset,

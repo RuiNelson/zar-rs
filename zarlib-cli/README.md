@@ -368,6 +368,8 @@ provide the credentials used to decrypt commits.
 ```sh
 zarc list backup.zar
 zarc list backup.zar --to 00000002
+zarc list backup.zar --from 00000002 --to 00000004
+zarc extract backup.zar --commit-name 'backup_*' -o ./restored
 zarc info backup.zar
 zarc info -v backup.zar
 zarc info --json backup.zar
@@ -379,6 +381,12 @@ zarc check --recover backup.zar
 
 - `list` displays the effective TOC without reading or decompressing block
   payloads. `--to ID` shows the state after that commit.
+- `list` and `extract` accept inclusive `--from ID` and `--to ID` endpoints,
+  or repeated `--commit-name PATTERN` fnmatch patterns instead of a range.
+  Only changes in selected commits are applied; unnamed commits do not match.
+  Earlier commits can still supply referenced blocks. Matching encrypted
+  commit names requires the corresponding header passwords. Extraction does
+  not validate data from unselected commits unless selected files reference it.
 - `info` shows per-commit header content changes, commit IDs, stored sizes,
   creation date/time, optional username, logical uncompressed file sizes, and
   the ratio of commit size to uncompressed size. Descriptions show one line by

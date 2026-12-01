@@ -6,6 +6,7 @@ pub mod add;
 mod archive_input;
 pub mod check;
 mod commit_details;
+mod commit_selection;
 pub mod common;
 pub mod create;
 pub mod diff;
@@ -35,6 +36,7 @@ pub use commit_details::{
     COMMIT_DESCRIPTION_MAX_CHARS, COMMIT_DESCRIPTION_MAX_LINE_CHARS, COMMIT_DESCRIPTION_MAX_LINES,
     CommitDetails, CommitDetailsUpdate, CommitField, is_valid_commit_description,
 };
+pub use commit_selection::CommitSelection;
 pub use common::*;
 pub use create::*;
 pub use diff::*;
