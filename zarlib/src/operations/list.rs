@@ -36,7 +36,32 @@ pub fn list_archive_with_details_and_passwords(
     to: Option<&str>,
     passwords: &PasswordSet,
 ) -> Result<(Toc, BTreeMap<ArchivePath, ArchiveEntryDetails>), Box<dyn std::error::Error>> {
-    list_archive_with_initial_details(path, to, passwords, Toc::default(), BTreeMap::new(), false)
+    list_archive_with_initial_details(
+        path,
+        to,
+        passwords,
+        Toc::default(),
+        BTreeMap::new(),
+        false,
+        None,
+    )
+}
+
+/// Lists the entries and metadata produced by the selected commits.
+pub fn list_archive_with_details_and_selection(
+    path: &str,
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+) -> Result<(Toc, BTreeMap<ArchivePath, ArchiveEntryDetails>), Box<dyn std::error::Error>> {
+    list_archive_with_initial_details(
+        path,
+        selection.to,
+        passwords,
+        Toc::default(),
+        BTreeMap::new(),
+        false,
+        Some(selection),
+    )
 }
 
 /// Lists the current state after applying a separate archive's commits over a base archive.
@@ -65,7 +90,7 @@ pub fn list_archive_with_overlay_through_and_passwords(
         }
     }
     let (toc, details) = list_archive_with_details_and_passwords(base, None, passwords)?;
-    list_archive_with_initial_details(overlay, to, passwords, toc, details, true)
+    list_archive_with_initial_details(overlay, to, passwords, toc, details, true, None)
 }
 
 fn list_archive_with_initial_details(
@@ -75,6 +100,7 @@ fn list_archive_with_initial_details(
     mut toc: Toc,
     mut details: BTreeMap<ArchivePath, ArchiveEntryDetails>,
     overlay: bool,
+    selection: Option<super::CommitSelection<'_>>,
 ) -> Result<(Toc, BTreeMap<ArchivePath, ArchiveEntryDetails>), Box<dyn std::error::Error>> {
     let mut file = File::open(path)?;
     let container = ContainerHeader::read_from(&mut file)?;
@@ -84,6 +110,9 @@ fn list_archive_with_initial_details(
     let mut matching_commits = 0_u32;
     let mut stopped_at_to = false;
     let mut commit_ids = HashSet::new();
+    let mut selector = selection
+        .map(super::commit_selection::CommitSelector::new)
+        .transpose()?;
 
     while header_offset != 0 {
         let (commit_header, data_start, next_header_offset) =
@@ -98,12 +127,19 @@ fn list_archive_with_initial_details(
             }
         }
         if stopped_at_to {
+            if let Some(selector) = &mut selector {
+                selector.observe(commit_header.commit_id, None)?;
+            }
             header_offset = next_header_offset;
             continue;
         }
         file.seek(SeekFrom::Start(header_offset))?;
         let (validated, key) = read_header_with_passwords(&mut file, limits, passwords)?;
         let header = validated.logical_header;
+        let selected = match &mut selector {
+            Some(selector) => selector.observe(commit_header.commit_id, header.as_ref())?,
+            None => true,
+        };
         if header.is_none() && !validated.encryption.is_header_encrypted() {
             return Err("commit header is missing its logical header".into());
         }
@@ -197,14 +233,20 @@ fn list_archive_with_initial_details(
             if overlay {
                 toc.apply_overlay_commit(validated.commit_header.commit_id, &header.changes)?;
             } else {
-                toc.apply_archive_commit(validated.commit_header.commit_id, &header.changes)?;
+                toc.apply_selected_archive_commit(
+                    validated.commit_header.commit_id,
+                    &header.changes,
+                    selected,
+                )?;
             }
-            apply_entry_details(
-                &mut details,
-                &header.changes,
-                &header.entry_metadata,
-                &block_sizes,
-            )?;
+            if selected {
+                apply_entry_details(
+                    &mut details,
+                    &header.changes,
+                    &header.entry_metadata,
+                    &block_sizes,
+                )?;
+            }
         }
         if requested_id == Some(validated.commit_header.commit_id) {
             stopped_at_to = true;
@@ -214,6 +256,9 @@ fn list_archive_with_initial_details(
 
     if requested_id.is_some() && matching_commits == 0 {
         return Err("--to commit ID was not found".into());
+    }
+    if let Some(selector) = selector {
+        selector.finish()?;
     }
 
     Ok((toc, details))

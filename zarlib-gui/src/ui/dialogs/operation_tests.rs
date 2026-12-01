@@ -17,6 +17,21 @@ fn collect_text(shape: &egui::Shape, texts: &mut Vec<String>) {
     }
 }
 
+fn collect_text_positions(shape: &egui::Shape, output: &mut Vec<(String, egui::Pos2)>) {
+    match shape {
+        egui::Shape::Text(text) => output.push((
+            text.galley.job.text.clone(),
+            text.pos + text.galley.size() * 0.5,
+        )),
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_text_positions(shape, output);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn run_frame(context: &egui::Context, render: impl FnMut(&mut egui::Ui)) {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -328,6 +343,7 @@ fn extract_tabs_render_requested_fields_without_nested_sections() {
             ExtractTab::General,
             &[
                 "Destination:",
+                "First commit",
                 "Last commit",
                 "Case collision policy",
                 "Existing file policy",
@@ -373,6 +389,153 @@ fn extract_tabs_render_requested_fields_without_nested_sections() {
         output.drop_without_applying_deltas();
         for label in labels {
             assert!(texts.iter().any(|text| text == label), "{tab:?}: {label}");
+        }
+    }
+}
+
+#[test]
+fn extract_first_commit_selector_changes_range_and_can_restore_full_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("archive.zar");
+    std::fs::write(&archive, b"archive").unwrap();
+    let mut app = ZargApp {
+        operation: form(OperationKind::ExtractArchive, archive.to_str().unwrap()),
+        ..Default::default()
+    };
+    app.operation.destination = directory.path().to_string_lossy().into_owned();
+    app.operation
+        .commit_names
+        .insert("middle".into(), "named".into());
+    let context = egui::Context::default();
+    let frame = |app: &mut ZargApp, events: Vec<egui::Event>| {
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render_extract_tab_contents(ui),
+        );
+        let mut text = Vec::new();
+        for shape in &output.shapes {
+            collect_text_positions(&shape.shape, &mut text);
+        }
+        output.drop_without_applying_deltas();
+        text
+    };
+    let click = |app: &mut ZargApp, position: egui::Pos2| {
+        for pressed in [true, false] {
+            frame(
+                app,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    };
+    frame(&mut app, vec![]);
+    let labels = frame(&mut app, vec![]);
+    let first_label = labels
+        .iter()
+        .find(|(text, _)| text == "First commit")
+        .unwrap()
+        .1;
+    let last_label = labels
+        .iter()
+        .find(|(text, _)| text == "Last commit")
+        .unwrap()
+        .1;
+    assert!(first_label.y < last_label.y);
+    let first = labels.iter().find(|(text, _)| text == "first").unwrap().1;
+    click(&mut app, first);
+    let options = frame(&mut app, vec![]);
+    let middle = options
+        .iter()
+        .find(|(text, _)| text == "middle named")
+        .unwrap()
+        .1;
+    click(&mut app, middle);
+    assert_eq!(app.operation.first_commit, "middle");
+    assert!(action_enabled(&mut app, OperationKind::ExtractArchive));
+    app.operation.to = "first".into();
+    assert!(!action_enabled(&mut app, OperationKind::ExtractArchive));
+    app.operation.to = "last".into();
+    let selected = frame(&mut app, vec![])
+        .iter()
+        .find(|(text, _)| text == "middle named")
+        .unwrap()
+        .1;
+    click(&mut app, selected);
+    let options = frame(&mut app, vec![]);
+    let first_option = options
+        .iter()
+        .find(|(text, position)| text == "first" && position.y > first.y)
+        .unwrap()
+        .1;
+    click(&mut app, first_option);
+    assert!(app.operation.first_commit.is_empty());
+}
+
+#[test]
+fn extract_first_commit_row_precedes_last_at_supported_scales_and_themes() {
+    for dark in [false, true] {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let context = egui::Context::default();
+            context.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            context.set_zoom_factor(scale);
+            let mut app = ZargApp {
+                operation: form(OperationKind::ExtractArchive, "archive.zar"),
+                ..Default::default()
+            };
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_extract_tab_contents(ui),
+            );
+            let mut text = Vec::new();
+            for shape in &output.shapes {
+                collect_text_positions(&shape.shape, &mut text);
+            }
+            output.drop_without_applying_deltas();
+            let first = text
+                .iter()
+                .find(|(label, _)| label == "First commit")
+                .unwrap()
+                .1;
+            let last = text
+                .iter()
+                .find(|(label, _)| label == "Last commit")
+                .unwrap()
+                .1;
+            let first_value = text.iter().find(|(label, _)| label == "first").unwrap().1;
+            let last_value = text.iter().find(|(label, _)| label == "last").unwrap().1;
+            assert!(first.y < last.y, "dark={dark}, scale={scale}");
+            assert!(
+                (first.y - first_value.y).abs() < 5.0,
+                "dark={dark}, scale={scale}"
+            );
+            assert!(
+                (last.y - last_value.y).abs() < 5.0,
+                "dark={dark}, scale={scale}"
+            );
         }
     }
 }
@@ -1248,6 +1411,28 @@ fn action_enabled(app: &mut ZargApp, kind: OperationKind) -> bool {
         enabled = app.render_operation_actions(ui, kind).unwrap().enabled();
     });
     enabled
+}
+
+#[test]
+fn list_and_extract_disable_invalid_commit_ranges() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("archive.zar");
+    std::fs::write(&archive, b"archive").unwrap();
+    for kind in [OperationKind::ListArchive, OperationKind::ExtractArchive] {
+        let mut app = ZargApp {
+            operation: form(kind, archive.to_str().unwrap()),
+            ..Default::default()
+        };
+        app.operation.destination = directory.path().to_string_lossy().into_owned();
+        app.operation.commit_ids = vec!["first".into(), "second".into()];
+        app.operation.first_commit = "second".into();
+        app.operation.to = "first".into();
+        assert!(!action_enabled(&mut app, kind));
+        app.operation.to = "second".into();
+        assert!(action_enabled(&mut app, kind));
+        app.operation.to.clear();
+        assert!(action_enabled(&mut app, kind));
+    }
 }
 
 #[test]

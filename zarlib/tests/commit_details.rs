@@ -262,11 +262,47 @@ fn joining_commits_sets_the_requested_commit_details() {
 }
 
 #[test]
+fn selected_listing_uses_details_from_selected_revision() {
+    use zarlib::operations::{
+        CommitSelection, list_archive_with_details_and_passwords,
+        list_archive_with_details_and_selection,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("archive.zar");
+    let input = dir.path().join("file");
+    let path = archive.to_str().unwrap();
+    std::fs::write(&input, vec![b'a'; 1024]).unwrap();
+    zarlib::operations::create_archive(path, &[input.clone()]).unwrap();
+    std::fs::write(&input, vec![b'b'; 2048]).unwrap();
+    zarlib::operations::add_archive(path, &[input.clone()]).unwrap();
+    std::fs::write(&input, vec![b'c'; 4096]).unwrap();
+    zarlib::operations::add_archive(path, &[input]).unwrap();
+    let passwords = PasswordSet::default();
+    let (toc, details) = list_archive_with_details_and_selection(
+        path,
+        CommitSelection {
+            from: Some("00000002"),
+            to: Some("00000002"),
+            names: &[],
+        },
+        &passwords,
+    )
+    .unwrap();
+    let (_, expected) =
+        list_archive_with_details_and_passwords(path, Some("00000002"), &passwords).unwrap();
+    assert_eq!(details, expected);
+    assert!(
+        matches!(toc.iter().next().unwrap().1, zarlib::TocEntry::File(file) if file.size == 2048)
+    );
+}
+
+#[test]
 fn commit_selection_applies_only_selected_changes_and_keeps_referenced_blocks() {
     use zarlib::operations::{
         CollisionPolicy, CommitSelection, ExistingPolicy, ExtractionFrameValidation,
         ExtractionOptions, cross_commit_references, extract_archive_to_memory_with_selection,
-        extract_archive_with_selection, list_archive_with_selection,
+        extract_archive_with_selection, list_archive_with_details_and_selection,
+        list_archive_with_selection,
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -340,6 +376,10 @@ fn commit_selection_applies_only_selected_changes_and_keeps_referenced_blocks() 
     ];
     for selection in selections {
         let toc = list_archive_with_selection(path, selection, &passwords).unwrap();
+        let (detailed_toc, details) =
+            list_archive_with_details_and_selection(path, selection, &passwords).unwrap();
+        assert_eq!(detailed_toc, toc);
+        assert_eq!(details.len(), 1);
         assert_eq!(
             toc.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
             ["copy.txt"]

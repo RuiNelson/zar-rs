@@ -9,6 +9,8 @@ until a version is released.
 
 ### Added
 
+- Added a first-commit selector to zarg's main window for browsing and
+  extracting an inclusive commit range.
 - Added inclusive commit-range and commit-name pattern selection for listing
   and extraction in zarlib, zarc, and the language bindings. Unnamed commits
   are excluded from name matches, and earlier commits can supply referenced data.

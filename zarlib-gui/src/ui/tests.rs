@@ -2455,10 +2455,34 @@ fn cached_history_selection_shows_each_revision() {
     app.select_commit(base_id);
     wait_for_worker(&mut app);
     assert!(!app.entries.iter().any(|(path, _)| path == "first.txt"));
-    app.select_commit(first_id);
+    app.select_commit(first_id.clone());
     wait_for_worker(&mut app);
     assert!(app.entries.iter().any(|(path, _)| path == "first.txt"));
     assert!(!app.entries.iter().any(|(path, _)| path == "second.txt"));
+    app.select_commit(app.commit_ids.last().unwrap().clone());
+    wait_for_worker(&mut app);
+    app.select_first_commit(first_id);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert!(!app.entries.iter().any(|(path, _)| path == "original.txt"));
+    assert!(app.entries.iter().any(|(path, _)| path == "first.txt"));
+    assert!(app.entries.iter().any(|(path, _)| path == "second.txt"));
+    let output = directory.path().join("range-output");
+    app.show_operation(OperationKind::ExtractArchive);
+    app.operation.destination = output.to_string_lossy().into_owned();
+    let form = std::mem::take(&mut app.operation);
+    app.start_operation(form);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert!(!output.join("original.txt").exists());
+    assert_eq!(
+        std::fs::read(output.join("first.txt")).unwrap(),
+        b"first.txt"
+    );
+    assert_eq!(
+        std::fs::read(output.join("second.txt")).unwrap(),
+        b"second.txt"
+    );
 }
 
 #[test]
@@ -4273,6 +4297,268 @@ fn commit_selector_tracks_history_and_archive_changes() {
 }
 
 #[test]
+fn first_commit_selector_filters_view_extraction_and_drag() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first.txt");
+    let copy = directory.path().join("copy.txt");
+    let last = directory.path().join("last.txt");
+    let archive = directory.path().join("archive.zar");
+    std::fs::write(&first, b"shared").unwrap();
+    std::fs::write(&copy, b"shared").unwrap();
+    std::fs::write(&last, b"last").unwrap();
+    operations::create_archive(archive.to_str().unwrap(), &[first]).unwrap();
+    operations::add_archive(archive.to_str().unwrap(), &[copy]).unwrap();
+    operations::add_archive(archive.to_str().unwrap(), &[last]).unwrap();
+    assert_eq!(
+        operations::cross_commit_references(archive.to_str().unwrap())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let mut app = ZargApp::default();
+    app.open_archive(archive, None);
+    wait_for_worker(&mut app);
+    let first_id = app.commit_ids[0].clone();
+    let second_id = app.commit_ids[1].clone();
+    let last_id = app.commit_ids[2].clone();
+    app.select_first_commit(second_id.clone());
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert_eq!(app.selected_first_commit, second_id);
+    assert!(!app.entries.iter().any(|(path, _)| path == "first.txt"));
+    assert!(app.entries.iter().any(|(path, _)| path == "copy.txt"));
+    assert!(app.entries.iter().any(|(path, _)| path == "last.txt"));
+    assert!(!app.can_find());
+
+    app.select_commit(second_id.clone());
+    wait_for_worker(&mut app);
+    assert_eq!(app.entries.len(), 1);
+    assert_eq!(app.entries[0].0, "copy.txt");
+    assert_eq!(app.entry_summary.uncompressed, Some(6));
+    app.selected.insert("copy.txt".to_owned());
+    assert!(!app.can_remove_selected_entries());
+    let prepared = prepare_drag(
+        &app.read_archive,
+        &app.selected,
+        (Some(&second_id), Some(&second_id)),
+        &PasswordSet::default(),
+        None,
+        (None, true),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&prepared.paths[0]).unwrap(), b"shared");
+
+    app.show_operation_now(OperationKind::ExtractArchive);
+    assert_eq!(app.operation.first_commit, second_id);
+    let output = directory.path().join("output");
+    app.operation.destination = output.to_string_lossy().into_owned();
+    let form = std::mem::take(&mut app.operation);
+    app.start_operation(form);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert_eq!(std::fs::read(output.join("copy.txt")).unwrap(), b"shared");
+    assert!(!output.join("first.txt").exists());
+    assert_eq!(app.selected_first_commit, second_id);
+    assert_eq!(app.entries.len(), 1);
+
+    app.select_first_commit(last_id.clone());
+    assert!(!app.busy);
+    assert_eq!(app.selected_first_commit, second_id);
+    let archive_path = std::mem::replace(&mut app.read_archive, "/nonexistent/archive.zar".into());
+    app.select_first_commit(first_id.clone());
+    wait_for_worker(&mut app);
+    assert_eq!(app.selected_first_commit, second_id);
+    assert_eq!(app.entries[0].0, "copy.txt");
+    assert!(app.report.is_some());
+    app.read_archive = archive_path;
+
+    app.select_commit(first_id.clone());
+    wait_for_worker(&mut app);
+    assert_eq!(app.selected_commit, first_id);
+    assert!(app.selected_first_commit.is_empty());
+    assert_eq!(app.entries[0].0, "first.txt");
+    app.select_commit(last_id);
+    wait_for_worker(&mut app);
+    assert_eq!(app.entries.len(), 3);
+
+    app.show_operation_now(OperationKind::ExtractArchive);
+    app.operation.first_commit = second_id;
+    let output = directory.path().join("dialog-range");
+    app.operation.destination = output.to_string_lossy().into_owned();
+    let form = std::mem::take(&mut app.operation);
+    app.start_operation(form);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert!(!output.join("first.txt").exists());
+    assert_eq!(std::fs::read(output.join("copy.txt")).unwrap(), b"shared");
+    assert_eq!(std::fs::read(output.join("last.txt")).unwrap(), b"last");
+}
+
+#[test]
+fn first_commit_selector_click_updates_the_archive_view() {
+    fn positions(shape: &egui::Shape, output: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(text) => output.push((
+                text.galley.job.text.clone(),
+                text.pos + text.galley.size() * 0.5,
+            )),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    positions(shape, output);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let (directory, mut app, _) = rewrite_fixture();
+    #[cfg(target_os = "linux")]
+    {
+        app.linux_drag_initialized = true;
+    }
+    let context = egui::Context::default();
+    let mut native_frame = eframe::Frame::_new_kittest();
+    let mut frame = |app: &mut ZargApp, events: Vec<egui::Event>| {
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| eframe::App::ui(app, ui, &mut native_frame),
+        );
+        let mut text = Vec::new();
+        for shape in &output.shapes {
+            positions(&shape.shape, &mut text);
+        }
+        output.drop_without_applying_deltas();
+        text
+    };
+    frame(&mut app, vec![]);
+    let first = frame(&mut app, vec![])
+        .into_iter()
+        .find(|(text, _)| text == "00000001")
+        .unwrap()
+        .1;
+    for pressed in [true, false] {
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(first),
+                egui::Event::PointerButton {
+                    pos: first,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let options = frame(&mut app, vec![]);
+    let second = options
+        .iter()
+        .filter(|(text, position)| text == "00000002" && position.y > first.y)
+        .map(|(_, position)| *position)
+        .next()
+        .unwrap_or_else(|| panic!("missing first-commit option: {options:?}"));
+    for pressed in [true, false] {
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(second),
+                egui::Event::PointerButton {
+                    pos: second,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    wait_for_worker(&mut app);
+    assert_eq!(app.selected_first_commit, "00000002");
+    assert_eq!(app.entries.len(), 1);
+    assert_eq!(app.entries[0].0, "second.txt");
+    let other = directory.path().join("other.zar");
+    let input = directory.path().join("other.txt");
+    std::fs::write(&input, b"other").unwrap();
+    operations::create_archive(other.to_str().unwrap(), &[input]).unwrap();
+    app.open_archive_now(other, None);
+    wait_for_worker(&mut app);
+    assert!(app.selected_first_commit.is_empty());
+    assert_eq!(app.entries[0].0, "other.txt");
+}
+
+#[test]
+fn first_commit_selector_is_left_of_last_in_light_and_dark_at_supported_scales() {
+    fn positions(shape: &egui::Shape, output: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(text) => output.push((text.galley.job.text.clone(), text.pos)),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    positions(shape, output);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        for dark in [false, true] {
+            let context = egui::Context::default();
+            context.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            let mut app = ZargApp {
+                archive: "archive.zar".into(),
+                read_archive: "archive.zar".into(),
+                commit_ids: vec!["00000001".into(), "00000002".into()],
+                selected_commit: "00000002".into(),
+                ui_scale: scale,
+                ..Default::default()
+            };
+            #[cfg(target_os = "linux")]
+            {
+                app.linux_drag_initialized = true;
+            }
+            let mut native_frame = eframe::Frame::_new_kittest();
+            let input = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            context
+                .run_ui(input(), |ui| {
+                    eframe::App::ui(&mut app, ui, &mut native_frame)
+                })
+                .drop_without_applying_deltas();
+            let frame = context.run_ui(input(), |ui| {
+                eframe::App::ui(&mut app, ui, &mut native_frame)
+            });
+            let mut text = Vec::new();
+            for shape in &frame.shapes {
+                positions(&shape.shape, &mut text);
+            }
+            let first = text.iter().find(|(text, _)| text == "00000001").unwrap().1;
+            let last = text.iter().find(|(text, _)| text == "00000002").unwrap().1;
+            assert!(
+                first.x < last.x && (first.y - last.y).abs() < 1.0,
+                "selectors misplaced at scale {scale} (dark={dark}): {first:?}, {last:?}"
+            );
+            frame.drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
 fn extract_selected_items_snapshots_selection_and_preserves_filters() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("input");
@@ -4558,7 +4844,7 @@ fn drag_preparation_extracts_selected_roots_and_their_children() {
     let prepared = prepare_drag(
         archive.to_str().unwrap(),
         &selected,
-        None,
+        (None, None),
         &PasswordSet::default(),
         None,
         (None, true),
@@ -4645,7 +4931,7 @@ fn drag_preparation_reports_extraction_progress() {
     let prepared = prepare_drag(
         archive.to_str().unwrap(),
         &selected,
-        None,
+        (None, None),
         &passwords,
         Some(&progress),
         (None, true),
@@ -4668,7 +4954,7 @@ fn drag_preparation_respects_selected_commit_and_reports_missing_entries() {
         prepare_drag(
             &app.read_archive,
             &selected,
-            app.commit_ids.first().map(String::as_str),
+            (None, app.commit_ids.first().map(String::as_str)),
             &passwords,
             None,
             (None, true),
@@ -4678,7 +4964,7 @@ fn drag_preparation_respects_selected_commit_and_reports_missing_entries() {
     let prepared = prepare_drag(
         &app.read_archive,
         &selected,
-        app.commit_ids.last().map(String::as_str),
+        (None, app.commit_ids.last().map(String::as_str)),
         &passwords,
         None,
         (None, true),
@@ -4704,7 +4990,7 @@ fn drag_preparation_can_be_cancelled() {
         &app.read_archive,
         Some(Path::new("missing-overlay.zar")),
         &selected,
-        None,
+        (None, None),
         &PasswordSet::default(),
         Some(&progress),
         (None, ExtractionChecksum::Always),
@@ -4739,7 +5025,7 @@ fn drag_preparation_can_cancel_while_copying_the_base() {
         archive.to_str().unwrap(),
         Some(&overlay),
         &selected,
-        None,
+        (None, None),
         &PasswordSet::default(),
         Some(&progress),
         (None, ExtractionChecksum::Always),
@@ -4761,7 +5047,7 @@ fn drag_preparation_rejects_special_entries_inside_selected_folder() {
     let error = match prepare_drag(
         archive.to_str().unwrap(),
         &selected,
-        None,
+        (None, None),
         &PasswordSet::default(),
         None,
         (None, true),
@@ -5988,6 +6274,23 @@ fn opening_encrypted_archive_accepts_per_commit_passwords_and_cancel() {
     );
     assert_eq!(
         std::fs::read(output.join("second.txt")).unwrap(),
+        b"second.txt"
+    );
+    app.select_first_commit(app.commit_ids[2].clone());
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert_eq!(app.entries.len(), 1);
+    assert_eq!(app.entries[0].0, "second.txt");
+    let range_output = directory.path().join("encrypted-range");
+    app.show_operation(OperationKind::ExtractArchive);
+    app.operation.destination = range_output.to_string_lossy().into_owned();
+    let form = std::mem::take(&mut app.operation);
+    app.start_operation(form);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert!(!range_output.join("first.txt").exists());
+    assert_eq!(
+        std::fs::read(range_output.join("second.txt")).unwrap(),
         b"second.txt"
     );
     app.open_archive_now(archive, None);

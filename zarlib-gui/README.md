@@ -69,8 +69,10 @@ are the latest nonempty values supplied for each field.
 
 ![Extract dialog showing destination, revision, and collision policies](../doc/media/zarg-extract.png)
 
-Choose a destination and revision, and decide how to handle case collisions
-and existing files. General can restrict extraction to the current selection;
+Choose a destination and an inclusive first-to-last commit range, and decide
+how to handle case collisions and existing files. The first commit defaults to
+the beginning of the archive or the range selected in the main window.
+General can restrict extraction to the current selection;
 Advanced contains metadata, special-file, dry-run, and validation options.
 Filter narrows the output, and Encryption appears for encrypted commits.
 Press **Alt+E** to activate Extract when it is enabled.
@@ -303,10 +305,12 @@ desktop entry.
   compressed/uncompressed sizes, ratio, and saved owner/permission metadata
   when available.
 - Show the open archive's filename in the main window title.
-- Select a commit beside the entry count to browse the archive through that
-  commit; the latest commit is selected by default. Extraction and opening a
-  file use the displayed revision. Removing entries requires the latest view;
-  archive changes return the view to the latest commit.
+- Select the first and last commits beside the entry count to browse their
+  inclusive range; by default the full history through the latest commit is
+  shown. Extraction, opening, and dragging use the displayed range, including
+  files referencing earlier commits. Removing or moving entries requires the
+  full latest view; archive changes return to that view. Find is unavailable
+  when the first commit is restricted.
 - The idle status bar shows the selected revision's entry count, estimated
   compressed and uncompressed file sizes, and aggregate compression ratio,
   alongside the total number of commits in the archive. Unavailable estimates

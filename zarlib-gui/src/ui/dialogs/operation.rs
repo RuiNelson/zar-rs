@@ -1030,6 +1030,15 @@ impl ZargApp {
                 }
             }
             OperationKind::ListArchive => {
+                if !self.operation.first_commit.is_empty() {
+                    ui.label(format!(
+                        "First commit: {}",
+                        commit_option_label(
+                            &self.operation.first_commit,
+                            &self.operation.commit_names
+                        )
+                    ));
+                }
                 Self::render_combo_row(ui, "Last commit", |ui| {
                     render_commit_indicator(
                         ui,
@@ -1115,6 +1124,48 @@ impl ZargApp {
                             );
                         },
                     );
+                });
+                let first = if self.operation.first_commit.is_empty() {
+                    self.operation.commit_ids.first().cloned()
+                } else {
+                    Some(self.operation.first_commit.clone())
+                };
+                let first_label = first
+                    .as_deref()
+                    .map(|id| commit_option_label(id, &self.operation.commit_names))
+                    .unwrap_or_else(|| "No commits".to_owned());
+                Self::render_combo_row(ui, "First commit", |ui| {
+                    render_commit_indicator(
+                        ui,
+                        &self.icons,
+                        first.as_deref().unwrap_or_default(),
+                        &self.operation.encrypted_commit_ids,
+                        &self.operation.archive_passwords,
+                    );
+                    ui.add_enabled_ui(!self.operation.commit_ids.is_empty(), |ui| {
+                        egui::ComboBox::from_id_salt("extract-first-commit")
+                            .selected_text(first_label)
+                            .show_ui(ui, |ui| {
+                                for (index, id) in self.operation.commit_ids.iter().enumerate() {
+                                    let response = commit_selectable_option(
+                                        ui,
+                                        &self.icons,
+                                        id,
+                                        &commit_option_label(id, &self.operation.commit_names),
+                                        first.as_ref() == Some(id),
+                                        &self.operation.encrypted_commit_ids,
+                                        &self.operation.archive_passwords,
+                                    );
+                                    if response.clicked() {
+                                        if index == 0 {
+                                            self.operation.first_commit.clear();
+                                        } else {
+                                            self.operation.first_commit.clone_from(id);
+                                        }
+                                    }
+                                }
+                            });
+                    });
                 });
                 Self::render_combo_row(ui, "Last commit", |ui| {
                     render_commit_indicator(
@@ -1786,6 +1837,27 @@ impl ZargApp {
         kind: OperationKind,
     ) -> Option<egui::Response> {
         ui.separator();
+        let valid_selection = self.operation.first_commit.is_empty()
+            || (self.operation.to.is_empty()
+                && self
+                    .operation
+                    .commit_ids
+                    .contains(&self.operation.first_commit))
+            || commit_range_is_valid(
+                &self.operation.commit_ids,
+                &self.operation.first_commit,
+                &self.operation.to,
+            );
+        if matches!(
+            kind,
+            OperationKind::ListArchive | OperationKind::ExtractArchive
+        ) && !valid_selection
+        {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Last commit must not precede first commit.",
+            );
+        }
         if kind == OperationKind::NewArchive
             && self.operation.new_archive_tab != NewArchiveTab::Encryption
         {
@@ -1898,7 +1970,9 @@ impl ZargApp {
                 OperationKind::ExtractArchive => {
                     PathBuf::from(self.operation.archive.trim()).is_file()
                         && valid_destination_path(&self.operation.destination)
+                        && valid_selection
                 }
+                OperationKind::ListArchive => valid_selection,
                 OperationKind::TestArchive => {
                     PathBuf::from(self.operation.archive.trim()).is_file()
                 }

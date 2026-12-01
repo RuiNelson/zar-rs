@@ -683,6 +683,7 @@ pub(super) struct OperationForm {
     collision: usize,
     existing: usize,
     to: String,
+    first_commit: String,
     commit_ids: Vec<String>,
     commit_names: BTreeMap<String, String>,
     commit_descriptions: BTreeMap<String, String>,
@@ -962,6 +963,7 @@ enum UiEvent {
         descriptions: BTreeMap<String, String>,
     },
     SelectedCommit(String),
+    SelectedFirstCommit(String),
     ArchivePath {
         path: String,
         password: Option<String>,
@@ -1290,11 +1292,12 @@ struct PreparedDrag {
 fn prepare_drag(
     archive: &str,
     selected: &BTreeSet<String>,
-    commit: Option<&str>,
+    commits: (Option<&str>, Option<&str>),
     passwords: &PasswordSet,
     progress: Option<&dyn Progress>,
     extraction: (Option<&operations::PreparedExtraction>, bool),
 ) -> Result<PreparedDrag, Box<dyn std::error::Error>> {
+    let (first, commit) = commits;
     let (prepared, validate_blocks) = extraction;
     let paths = selected
         .iter()
@@ -1319,7 +1322,15 @@ fn prepare_drag(
     let toc = if let Some(prepared) = prepared {
         prepared.toc()
     } else {
-        loaded_toc = operations::list_archive_with_passwords(archive, commit, passwords)?;
+        loaded_toc = operations::list_archive_with_selection(
+            archive,
+            operations::CommitSelection {
+                from: first,
+                to: commit,
+                names: &[],
+            },
+            passwords,
+        )?;
         &loaded_toc
     };
     for (path, entry) in toc.iter() {
@@ -1339,7 +1350,25 @@ fn prepare_drag(
         restore_devices: false,
         strip_top_level: false,
     };
-    if let Some(prepared) = prepared {
+    if let Some(first) = first {
+        operations::extract_archive_with_selection(
+            archive,
+            directory.path(),
+            options,
+            operations::CommitSelection {
+                from: Some(first),
+                to: commit,
+                names: &[],
+            },
+            passwords,
+            progress,
+            &filters,
+            operations::ExtractionFrameValidation {
+                skip_unselected: false,
+                validate_on_read: validate_blocks,
+            },
+        )?;
+    } else if let Some(prepared) = prepared {
         prepared.extract_with_block_validation(
             directory.path(),
             ExtractionOptions {
@@ -1382,7 +1411,7 @@ fn prepare_drag_with_overlay(
     archive: &str,
     overlay: Option<&Path>,
     selected: &BTreeSet<String>,
-    commit: Option<&str>,
+    commits: (Option<&str>, Option<&str>),
     passwords: &PasswordSet,
     progress: Option<&dyn Progress>,
     extraction: (Option<&operations::PreparedExtraction>, ExtractionChecksum),
@@ -1420,7 +1449,7 @@ fn prepare_drag_with_overlay(
     prepare_drag(
         source,
         selected,
-        commit,
+        commits,
         passwords,
         progress,
         (
@@ -1709,6 +1738,7 @@ pub struct ZargApp {
     commit_names: BTreeMap<String, String>,
     commit_descriptions: BTreeMap<String, String>,
     selected_commit: String,
+    selected_first_commit: String,
     file_dialog: dialogs::file_picker::FileDialog,
 }
 
@@ -1848,6 +1878,7 @@ impl Default for ZargApp {
             commit_names: BTreeMap::new(),
             commit_descriptions: BTreeMap::new(),
             selected_commit: String::new(),
+            selected_first_commit: String::new(),
             file_dialog: dialogs::file_picker::FileDialog::new(),
         }
     }
@@ -2521,6 +2552,7 @@ impl ZargApp {
         self.commit_names.clear();
         self.commit_descriptions.clear();
         self.selected_commit.clear();
+        self.selected_first_commit.clear();
         self.selected.clear();
         self.selection_anchor = None;
         self.selection_current = None;
@@ -3250,6 +3282,7 @@ impl ZargApp {
         if self.busy
             || self.read_archive.is_empty()
             || self.imported_archive_dir.is_some()
+            || !self.selected_first_commit.is_empty()
             || (!self.selected_commit.is_empty()
                 && self.commit_ids.last() != Some(&self.selected_commit))
         {
@@ -4083,6 +4116,13 @@ impl ZargApp {
         } else {
             None
         };
+        let refresh_first = if refresh_commit_ids {
+            String::new()
+        } else if kind == OperationKind::ListArchive {
+            form.first_commit.clone()
+        } else {
+            self.selected_first_commit.clone()
+        };
         let refresh_removed_paths = (kind == OperationKind::RemoveEntries
             && self.commit_ids.last() == Some(&self.selected_commit)
             && self.latest_archive_empty.is_some())
@@ -4096,6 +4136,7 @@ impl ZargApp {
             .as_ref()
             .filter(|background| {
                 kind == OperationKind::ExtractArchive
+                    && form.first_commit.is_empty()
                     && !self.validate_blocks_before_extraction
                     && !self.has_unsaved_changes
                     && !form.password_is_set
@@ -4367,7 +4408,18 @@ impl ZargApp {
                 } else {
                     refresh_password.as_deref()
                 };
-                let result = if let Some(passwords) = &mut add_refresh_passwords {
+                let result = if !refresh_first.is_empty() {
+                    let passwords = password_set(&refresh_commit_passwords, list_password);
+                    operations::list_archive_with_details_and_selection(
+                        &refresh_archive,
+                        operations::CommitSelection {
+                            from: Some(&refresh_first),
+                            to: refresh_to.as_deref(),
+                            names: &[],
+                        },
+                        &passwords,
+                    )
+                } else if let Some(passwords) = &mut add_refresh_passwords {
                     operations::list_archive_with_details_and_passwords(
                         &refresh_archive,
                         refresh_to.as_deref(),
@@ -4389,6 +4441,7 @@ impl ZargApp {
                         let _ = events_tx.send(UiEvent::SelectedCommit(
                             refresh_to.clone().unwrap_or_default(),
                         ));
+                        let _ = events_tx.send(UiEvent::SelectedFirstCommit(refresh_first.clone()));
                         let _ = events_tx.send(UiEvent::Loaded(Ok(toc)));
                     }
                     Err(error) => {
@@ -4440,6 +4493,8 @@ impl ZargApp {
         );
         let passwords = password_set(&self.archive_passwords, self.archive_password.as_deref());
         let to = (!self.selected_commit.is_empty()).then(|| self.selected_commit.clone());
+        let first =
+            (!self.selected_first_commit.is_empty()).then(|| self.selected_first_commit.clone());
         let background = self.matching_background(&archive, to.as_deref());
         let checksum = self.validate_blocks_on_extraction;
         std::thread::spawn(move || {
@@ -4454,6 +4509,7 @@ impl ZargApp {
                 &archive,
                 &path,
                 &passwords,
+                first.as_deref(),
                 to.as_deref(),
                 prepared.as_deref(),
                 checksum.recheck(Path::new(&archive)),
@@ -4471,6 +4527,7 @@ impl ZargApp {
             .as_ref()
             .filter(|background| {
                 !self.validate_blocks_before_extraction
+                    && self.selected_first_commit.is_empty()
                     && !self.has_unsaved_changes
                     && self.archive_password.is_none()
                     && background.matches(archive, commit, &self.archive_passwords)
@@ -4509,6 +4566,8 @@ impl ZargApp {
         let selected = self.selected.clone();
         let passwords = password_set(&self.archive_passwords, self.archive_password.as_deref());
         let commit = (!self.selected_commit.is_empty()).then(|| self.selected_commit.clone());
+        let first =
+            (!self.selected_first_commit.is_empty()).then(|| self.selected_first_commit.clone());
         let background = self.matching_background(&archive, commit.as_deref());
         let checksum = self.validate_blocks_on_extraction;
         let (sender, receiver) = mpsc::channel();
@@ -4539,7 +4598,7 @@ impl ZargApp {
                 &archive,
                 overlay.as_deref(),
                 &selected,
-                commit.as_deref(),
+                (first.as_deref(), commit.as_deref()),
                 &passwords,
                 Some(&progress),
                 (prepared.as_deref(), checksum),
@@ -4639,6 +4698,8 @@ impl ZargApp {
         let archive = self.read_archive.clone();
         let selected = self.selected.clone();
         let commit = (!self.selected_commit.is_empty()).then(|| self.selected_commit.clone());
+        let first =
+            (!self.selected_first_commit.is_empty()).then(|| self.selected_first_commit.clone());
         let passwords = password_set(&self.archive_passwords, self.archive_password.as_deref());
         let background = self.matching_background(&archive, commit.as_deref());
         let checksum = self.validate_blocks_on_extraction;
@@ -4670,7 +4731,7 @@ impl ZargApp {
                 &archive,
                 overlay.as_deref(),
                 &selected,
-                commit.as_deref(),
+                (first.as_deref(), commit.as_deref()),
                 &passwords,
                 Some(&progress),
                 (prepared.as_deref(), checksum),
@@ -4772,7 +4833,48 @@ impl ZargApp {
     }
 
     fn select_commit(&mut self, id: String) {
-        if self.busy || id == self.selected_commit || !self.commit_ids.contains(&id) {
+        let Some(last_index) = self.commit_ids.iter().position(|commit| *commit == id) else {
+            return;
+        };
+        let first = if self
+            .commit_ids
+            .iter()
+            .position(|commit| *commit == self.selected_first_commit)
+            .is_some_and(|first| first > last_index)
+        {
+            id.clone()
+        } else {
+            self.selected_first_commit.clone()
+        };
+        self.select_commit_range(first, id);
+    }
+
+    fn select_first_commit(&mut self, id: String) {
+        let Some(first) = self.commit_ids.iter().position(|commit| *commit == id) else {
+            return;
+        };
+        let Some(last) = self
+            .commit_ids
+            .iter()
+            .position(|commit| *commit == self.selected_commit)
+        else {
+            return;
+        };
+        if first <= last {
+            self.select_commit_range(id, self.selected_commit.clone());
+        }
+    }
+
+    fn select_commit_range(&mut self, first: String, id: String) {
+        let first = if self.commit_ids.first() == Some(&first) {
+            String::new()
+        } else {
+            first
+        };
+        if self.busy
+            || (id == self.selected_commit && first == self.selected_first_commit)
+            || !self.commit_ids.contains(&id)
+        {
             return;
         }
         let archive = self.read_archive.clone();
@@ -4781,8 +4883,10 @@ impl ZargApp {
             .as_ref()
             .filter(|_| self.has_unsaved_changes)
             .map(OverlayCache::path);
-        let can_prepare =
-            overlay.is_none() && !self.has_unsaved_changes && self.archive_password.is_none();
+        let can_prepare = first.is_empty()
+            && overlay.is_none()
+            && !self.has_unsaved_changes
+            && self.archive_password.is_none();
         let background_passwords = self.archive_passwords.clone();
         let is_latest = self.commit_ids.last() == Some(&id);
         let passwords = password_set(&self.archive_passwords, self.archive_password.as_deref());
@@ -4792,7 +4896,41 @@ impl ZargApp {
         self.begin_worker(events_rx, answer_tx, "Reading commit");
         self.report = None;
         std::thread::spawn(move || {
-            let result = if let Some(overlay) = overlay {
+            let result = if !first.is_empty() {
+                (|| {
+                    let view = if let Some(overlay) = &overlay {
+                        let directory = tempfile::Builder::new()
+                            .prefix("zarg-range-view-")
+                            .tempdir()?;
+                        operations::combine_archives(
+                            Path::new(&archive),
+                            overlay,
+                            &directory.path().join("view.zar"),
+                        )?;
+                        Some(directory)
+                    } else {
+                        None
+                    };
+                    let path = view
+                        .as_ref()
+                        .map(|directory| directory.path().join("view.zar"));
+                    let source = match &path {
+                        Some(path) => path
+                            .to_str()
+                            .ok_or("temporary archive path is not valid UTF-8")?,
+                        None => &archive,
+                    };
+                    operations::list_archive_with_details_and_selection(
+                        source,
+                        operations::CommitSelection {
+                            from: Some(&first),
+                            to: Some(&id),
+                            names: &[],
+                        },
+                        &passwords,
+                    )
+                })()
+            } else if let Some(overlay) = overlay {
                 operations::list_archive_with_overlay_through_and_passwords(
                     &archive,
                     &overlay.to_string_lossy(),
@@ -4817,6 +4955,7 @@ impl ZargApp {
                         let _ = events_tx.send(UiEvent::BackgroundExtraction(background));
                     }
                     let _ = events_tx.send(UiEvent::SelectedCommit(id));
+                    let _ = events_tx.send(UiEvent::SelectedFirstCommit(first));
                     let _ = events_tx.send(UiEvent::Loaded(Ok(toc)));
                     finish_with_events(events_tx, Ok(format!("{count} entries loaded")));
                 }
@@ -4920,6 +5059,7 @@ impl ZargApp {
                     self.commit_names.clear();
                     self.commit_descriptions.clear();
                     self.selected_commit.clear();
+                    self.selected_first_commit.clear();
                     self.latest_archive_empty = None;
                     self.imported_archive_dir = None;
                     self.working_archive_dir = None;
@@ -4956,11 +5096,20 @@ impl ZargApp {
                 }
                 UiEvent::ArchiveLock(lock) => self.archive_lock = lock,
                 UiEvent::SelectedCommit(id) => {
+                    if id.is_empty() {
+                        self.selected_first_commit.clear();
+                    }
                     self.selected_commit = if id.is_empty() {
                         self.commit_ids.last().cloned().unwrap_or_default()
                     } else {
                         id
                     };
+                }
+                UiEvent::SelectedFirstCommit(id) => {
+                    self.selected_first_commit = id;
+                    if !self.selected_first_commit.is_empty() {
+                        self.background_extraction = None;
+                    }
                 }
                 UiEvent::ArchivePath { path, password } => {
                     if path != self.read_archive {
@@ -5007,6 +5156,7 @@ impl ZargApp {
                         self.commit_names.clear();
                         self.commit_descriptions.clear();
                         self.selected_commit.clear();
+                        self.selected_first_commit.clear();
                     }
                     self.archive.clone_from(&logical_path);
                     self.location = logical_path;
@@ -5079,7 +5229,9 @@ impl ZargApp {
                         if let Some(archive) = self.pending_recent_archive.take() {
                             remember_recent_archive(&mut self.recent_archives, &archive);
                         }
-                        if self.commit_ids.last() == Some(&self.selected_commit) {
+                        if self.selected_first_commit.is_empty()
+                            && self.commit_ids.last() == Some(&self.selected_commit)
+                        {
                             self.latest_archive_empty = Some(toc.is_empty());
                         }
                         self.set_entries(toc, details);
@@ -5548,6 +5700,7 @@ impl ZargApp {
         !self.busy
             && !self.archive.is_empty()
             && !self.selected.is_empty()
+            && self.selected_first_commit.is_empty()
             && self.commit_ids.last() == Some(&self.selected_commit)
             && self.imported_archive_dir.is_none()
     }
@@ -5582,7 +5735,10 @@ impl ZargApp {
     }
 
     fn can_find(&self) -> bool {
-        !self.busy && self.has_current_archive() && !self.entries.is_empty()
+        !self.busy
+            && self.selected_first_commit.is_empty()
+            && self.has_current_archive()
+            && !self.entries.is_empty()
     }
 
     fn render_menus(&mut self, ui: &mut egui::Ui) {
@@ -5702,6 +5858,11 @@ impl ZargApp {
                         "Alt+F",
                         self.can_find(),
                     )
+                    .on_hover_text(if self.selected_first_commit.is_empty() {
+                        "Find archive contents"
+                    } else {
+                        "Find is unavailable when the first commit is restricted"
+                    })
                     .clicked()
                     {
                         self.find.open = true;
@@ -6339,6 +6500,11 @@ impl ZargApp {
                 self.operation.commit_ids.clone_from(&self.commit_ids);
             }
             self.operation.to.clone_from(&self.selected_commit);
+            if archive == self.archive {
+                self.operation
+                    .first_commit
+                    .clone_from(&self.selected_first_commit);
+            }
         }
         if kind == OperationKind::CustomMetadata {
             let metadata = if self.has_unsaved_changes
@@ -7888,6 +8054,11 @@ impl eframe::App for ZargApp {
                             ui.label(format!("{} entries", self.entries.len()));
                             if !self.commit_ids.is_empty() {
                                 let mut choice = self.selected_commit.clone();
+                                let mut first_choice = if self.selected_first_commit.is_empty() {
+                                    self.commit_ids[0].clone()
+                                } else {
+                                    self.selected_first_commit.clone()
+                                };
                                 ui.add_enabled_ui(!self.busy, |ui| {
                                     ui.horizontal(|ui| {
                                         let locked_count = dialogs::operation::locked_commit_count(
@@ -7941,10 +8112,44 @@ impl eframe::App for ZargApp {
                                         {
                                             response.response.on_hover_text(description);
                                         }
+                                        let last_index = self.commit_ids.iter()
+                                            .position(|id| id == &choice)
+                                            .unwrap_or(self.commit_ids.len() - 1);
+                                        egui::ComboBox::from_id_salt("main_first_commit_selector")
+                                            .selected_text(commit_display_label(
+                                                &first_choice,
+                                                &self.commit_names,
+                                            ))
+                                            .show_ui(ui, |ui| {
+                                                for (index, id) in self.commit_ids.iter().enumerate() {
+                                                    let label = commit_display_label(id, &self.commit_names);
+                                                    let response = ui.add_enabled_ui(index <= last_index, |ui| {
+                                                        dialogs::operation::commit_selectable_option(
+                                                            ui,
+                                                            &self.icons,
+                                                            id,
+                                                            &label,
+                                                            first_choice == *id,
+                                                            &self.encrypted_commit_ids,
+                                                            &self.archive_passwords,
+                                                        )
+                                                    }).inner;
+                                                    if response.clicked() {
+                                                        first_choice.clone_from(id);
+                                                    }
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text("First commit (inclusive)");
                                     });
                                 });
                                 if choice != self.selected_commit {
                                     self.select_commit(choice);
+                                } else if first_choice != self.selected_first_commit
+                                    && !(self.selected_first_commit.is_empty()
+                                        && self.commit_ids.first() == Some(&first_choice))
+                                {
+                                    self.select_first_commit(first_choice);
                                 }
                             }
                         }
@@ -8962,15 +9167,24 @@ fn build_job(
         }
         OperationKind::ListArchive => {
             let to = (!form.to.trim().is_empty()).then(|| form.to.clone());
+            let first = (!form.first_commit.is_empty()).then(|| form.first_commit.clone());
             let passwords = if form.password_is_set {
                 PasswordSet::new(password.clone())
             } else {
                 password_set(&form.archive_passwords, None)
             };
             Box::new(move || {
-                operations::list_archive_with_passwords(&archive, to.as_deref(), &passwords)
-                    .map(|toc| format!("Loaded {} entries from {archive}", toc.len()))
-                    .map_err(|error| error.to_string())
+                operations::list_archive_with_selection(
+                    &archive,
+                    operations::CommitSelection {
+                        from: first.as_deref(),
+                        to: to.as_deref(),
+                        names: &[],
+                    },
+                    &passwords,
+                )
+                .map(|toc| format!("Loaded {} entries from {archive}", toc.len()))
+                .map_err(|error| error.to_string())
             })
         }
         OperationKind::ExtractArchive => {
@@ -8988,6 +9202,7 @@ fn build_job(
             }
             let destination = PathBuf::from(form.destination);
             let to = (!form.to.trim().is_empty()).then(|| form.to.clone());
+            let first = (!form.first_commit.is_empty()).then(|| form.first_commit.clone());
             let dry_run = form.dry_run;
             let collision = collision_policy(form.collision);
             let existing = existing_policy(form.existing);
@@ -9059,7 +9274,25 @@ fn build_job(
                 } else {
                     None
                 };
-                let result = if let Some(prepared) = prepared {
+                let result = if let Some(first) = first.as_deref() {
+                    operations::extract_archive_with_selection(
+                        &archive_to_extract,
+                        &destination,
+                        options,
+                        operations::CommitSelection {
+                            from: Some(first),
+                            to: to.as_deref(),
+                            names: &[],
+                        },
+                        &passwords,
+                        Some(progress.as_ref()),
+                        &filters,
+                        operations::ExtractionFrameValidation {
+                            skip_unselected: skip_unselected_frame_validation,
+                            validate_on_read: validate_blocks,
+                        },
+                    )
+                } else if let Some(prepared) = prepared {
                     prepared.extract_with_block_validation(
                         &destination,
                         ExtractionOptions {
@@ -9128,6 +9361,7 @@ fn extract_and_open(
     archive: &str,
     path: &str,
     passwords: &PasswordSet,
+    first: Option<&str>,
     to: Option<&str>,
     prepared: Option<&operations::PreparedExtraction>,
     validate_blocks: bool,
@@ -9137,12 +9371,47 @@ fn extract_and_open(
         .map_or(0, |elapsed| elapsed.as_nanos());
     let mut target = std::env::temp_dir().join(format!("zarg-{}-{unique}", std::process::id()));
     std::fs::create_dir_all(&target).map_err(|error| error.to_string())?;
-    target.push(path.rsplit('/').next().unwrap_or(path));
-    if let Some(prepared) = prepared {
+    if let Some(first) = first {
+        let mut filters = FilterSet::default();
+        filters.restrict_to_paths([ArchivePath::new(path).map_err(|error| error.to_string())?]);
+        operations::extract_archive_with_selection(
+            archive,
+            &target,
+            ExtractionOptions {
+                dry_run: false,
+                to,
+                collision_policy: CollisionPolicy::Error,
+                existing_policy: ExistingPolicy::Error,
+                restore_metadata: false,
+                restore_symlinks: false,
+                restore_devices: false,
+                strip_top_level: false,
+            },
+            operations::CommitSelection {
+                from: Some(first),
+                to,
+                names: &[],
+            },
+            passwords,
+            None,
+            &filters,
+            operations::ExtractionFrameValidation {
+                skip_unselected: false,
+                validate_on_read: validate_blocks,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        target.push(path);
+        if !target.is_file() {
+            return Err(format!("Cannot extract selected file: {path}"));
+        }
+    } else if let Some(prepared) = prepared {
+        target.push(path.rsplit('/').next().unwrap_or(path));
         prepared
             .extract_single_file_with_block_validation(path, &target, validate_blocks)
             .map_err(|error| error.to_string())?;
     } else {
+        target.push(path.rsplit('/').next().unwrap_or(path));
         operations::extract_single_file_through_with_block_validation(
             archive,
             path,
