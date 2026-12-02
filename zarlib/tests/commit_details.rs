@@ -272,9 +272,9 @@ fn selected_listing_uses_details_from_selected_revision() {
     let input = dir.path().join("file");
     let path = archive.to_str().unwrap();
     std::fs::write(&input, vec![b'a'; 1024]).unwrap();
-    zarlib::operations::create_archive(path, &[input.clone()]).unwrap();
+    zarlib::operations::create_archive(path, std::slice::from_ref(&input)).unwrap();
     std::fs::write(&input, vec![b'b'; 2048]).unwrap();
-    zarlib::operations::add_archive(path, &[input.clone()]).unwrap();
+    zarlib::operations::add_archive(path, std::slice::from_ref(&input)).unwrap();
     std::fs::write(&input, vec![b'c'; 4096]).unwrap();
     zarlib::operations::add_archive(path, &[input]).unwrap();
     let passwords = PasswordSet::default();

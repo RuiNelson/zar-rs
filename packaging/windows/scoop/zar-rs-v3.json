@@ -1,11 +1,11 @@
 {
-    "version": "0.18.0",
+    "version": "0.19.0",
     "description": "ZAR archive tools (AVX2 optimized).",
     "homepage": "https://github.com/brmmm3/zar-rs",
     "license": "MIT|Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/brmmm3/zar-rs/releases/download/0.18.0/zar-rs-windows-x86_64-v3.zip",
+            "url": "https://github.com/brmmm3/zar-rs/releases/download/0.19.0/zar-rs-windows-x86_64-v3.zip",
             "hash": "4cd4b1fe5d2bc7f9c6240559f7bf815a248ae17c8fac5b66e92427bc74a724d8",
             "extract_dir": "zar-rs-windows-x86_64-v3"
         }

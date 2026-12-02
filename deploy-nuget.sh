@@ -1,5 +1,5 @@
 dotnet pack csharpzarlib/ZarLib/ZarLib.csproj -c Release \
-  -p:PackageVersion=0.18.0 \
+  -p:PackageVersion=0.19.0 \
   -o artifacts
 
 dotnet nuget push artifacts/*.nupkg \
