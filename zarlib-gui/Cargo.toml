@@ -57,13 +57,15 @@ default = ["mimalloc"]
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = [
+eframe = { version = "0.38", default-features = false, features = [
     "clipboard",
     "default_fonts",
     "glow",
     "links",
     "x11",
     "wayland",
+    "accesskit",
+    "wgpu",
 ] }
 catppuccin-egui = { version = "5.7.0", default-features = false, features = [
     "egui33",
@@ -99,7 +101,7 @@ x11rb = { version = "0.14", features = ["image", "shape"] }
 x11rb = { version = "0.14", features = ["xtest"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_UI_Shell",

@@ -5,6 +5,16 @@ until a version is released.
 
 ## Unreleased
 
+## 0.19.1 - 2026-12-??
+
+### Added
+
+- Added remote control support in zarg and zarmount via AT-SPI (accesskit).
+
+### Changed
+
+- Updated dependencies.
+
 ## 0.19.0 - 2026-12-02
 
 ### Added

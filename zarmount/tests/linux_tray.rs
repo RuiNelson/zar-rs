@@ -23,6 +23,51 @@ impl Watcher {
     }
 }
 
+fn start_watcher(registered: Arc<Mutex<Vec<String>>>) -> zbus::Connection {
+    zbus::block_on(
+        zbus::connection::Builder::session()
+            .name("org.kde.StatusNotifierWatcher")
+            .serve_at("/StatusNotifierWatcher", Watcher(registered))
+            .build(),
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "requires dbus-run-session and gdbus"]
+fn watcher_accepts_registrations() {
+    if std::env::var_os("ZARMOUNT_WATCHER_TEST").is_none() {
+        let output = Command::new("dbus-run-session")
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "watcher_accepts_registrations", "--ignored"])
+            .env("ZARMOUNT_WATCHER_TEST", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+
+    let registered = Arc::new(Mutex::new(Vec::new()));
+    let _watcher = start_watcher(registered.clone());
+    let output = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.kde.StatusNotifierWatcher",
+            "--object-path",
+            "/StatusNotifierWatcher",
+            "--method",
+            "org.kde.StatusNotifierWatcher.RegisterStatusNotifierItem",
+            "org.example.TrayItem",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(*registered.lock().unwrap(), ["org.example.TrayItem"]);
+}
+
 struct DaemonGuard {
     pid: Option<i32>,
     mounts: Vec<std::path::PathBuf>,
@@ -132,14 +177,7 @@ fn tray_daemon_mounts_and_unmounts_multiple_archives() {
     }
 
     let registered = Arc::new(Mutex::new(Vec::new()));
-    let _watcher = zbus::blocking::connection::Builder::session()
-        .unwrap()
-        .name("org.kde.StatusNotifierWatcher")
-        .unwrap()
-        .serve_at("/StatusNotifierWatcher", Watcher(registered.clone()))
-        .unwrap()
-        .build()
-        .unwrap();
+    let _watcher = start_watcher(registered.clone());
     let temp = tempfile::tempdir().unwrap();
     let runtime = temp.path().join("runtime");
     let bin = temp.path().join("bin");

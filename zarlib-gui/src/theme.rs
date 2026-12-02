@@ -167,7 +167,7 @@ fn visuals_with_palette(theme: Theme, colors: Palette) -> Visuals {
     visuals.window_fill = colors.window;
     visuals.extreme_bg_color = colors.base;
     visuals.faint_bg_color = colors.alternate_base;
-    visuals.code_bg_color = colors.code;
+    visuals.code.bg_color = colors.code;
     visuals.hyperlink_color = colors.link;
     visuals.window_stroke = outline;
     visuals.window_corner_radius = CornerRadius::same(3);
@@ -577,7 +577,7 @@ mod tests {
             assert_eq!(visuals.dark_mode, base_theme == Theme::Dark);
             assert_eq!(visuals.panel_fill, color(theme.base.to_array()));
             assert_eq!(visuals.faint_bg_color, color(theme.surface0.to_array()));
-            assert_eq!(visuals.code_bg_color, color(theme.mantle.to_array()));
+            assert_eq!(visuals.code.bg_color, color(theme.mantle.to_array()));
             assert_eq!(visuals.selection.bg_fill, color(theme.blue.to_array()));
             assert_eq!(visuals.selection.stroke.color, color(theme.text.to_array()));
             assert_eq!(visuals.hyperlink_color, color(theme.rosewater.to_array()));
