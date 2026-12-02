@@ -11,6 +11,458 @@ struct Fixture {
 }
 
 #[test]
+fn named_additions_in_folders_and_overlays_can_be_selected() {
+    let fixture = Fixture::new();
+    let added = fixture.dir.path().join("named.txt");
+    std::fs::write(&added, b"named contents").unwrap();
+    let folder = ArchivePath::new("input/nested").unwrap();
+    let passwords = PasswordSet::default();
+    let filters = FilterSet::default();
+    add_archive_in_folder_with_commit_details(
+        fixture.archive(),
+        std::slice::from_ref(&added),
+        &folder,
+        EncodingOptions::default(),
+        None,
+        AddInputOptions::default(),
+        &filters,
+        None,
+        &passwords,
+        CommitDetails {
+            name: Some("release_1"),
+            description: Some("first release"),
+        },
+    )
+    .unwrap();
+    let overlay = fixture.dir.path().join("named-overlay.zar");
+    create_overlay_archive(&fixture.archive, &overlay).unwrap();
+    let later = fixture.dir.path().join("later.txt");
+    std::fs::write(&later, b"later contents").unwrap();
+    add_overlay_with_commit_details(
+        fixture.archive(),
+        overlay.to_str().unwrap(),
+        &[later],
+        Some(&folder),
+        EncodingOptions::default(),
+        None,
+        AddInputOptions::default(),
+        &filters,
+        None,
+        &passwords,
+        CommitDetails {
+            name: Some("release_2"),
+            description: None,
+        },
+    )
+    .unwrap();
+    let combined = fixture.dir.path().join("named-combined.zar");
+    combine_archives(&fixture.archive, &overlay, &combined).unwrap();
+    let path = combined.to_str().unwrap();
+    let info = info_archive(path, false).unwrap();
+    assert_eq!(info[1].name.as_deref(), Some("release_1"));
+    assert_eq!(info[2].name.as_deref(), Some("release_2"));
+    let patterns = vec!["release_*".to_owned()];
+    let ids = selected_commit_ids(
+        path,
+        CommitSelection {
+            names: &patterns,
+            ..Default::default()
+        },
+        &passwords,
+    )
+    .unwrap();
+    assert_eq!(ids, vec![info[1].id, info[2].id]);
+    let (toc, _, _) = load_extraction_state_with_passwords(path, None, &passwords).unwrap();
+    assert!(
+        toc.get(&ArchivePath::new("input/nested/named.txt").unwrap())
+            .is_some()
+    );
+    assert!(
+        toc.get(&ArchivePath::new("input/nested/later.txt").unwrap())
+            .is_some()
+    );
+}
+
+#[test]
+fn commit_readers_validate_file_references_and_report_listing_progress() {
+    use std::collections::HashSet;
+    use std::io::{Seek, SeekFrom};
+
+    struct RecordingProgress {
+        messages: Mutex<Vec<String>>,
+        bytes: AtomicUsize,
+    }
+    impl Progress for RecordingProgress {
+        fn message(&self, message: &str) {
+            self.messages.lock().unwrap().push(message.to_owned());
+        }
+        fn advance(&self, amount: u64) {
+            self.bytes.fetch_add(amount as usize, Ordering::Relaxed);
+        }
+    }
+    let fixture = Fixture::new();
+    let callback = RecordingProgress {
+        messages: Mutex::new(Vec::new()),
+        bytes: AtomicUsize::new(0),
+    };
+    let reporter = ProgressReporter::new(Some(&callback));
+    let toc =
+        load_toc_through_with_progress(fixture.archive(), None, None, Some(&reporter)).unwrap();
+    assert!(!toc.is_empty());
+    assert!(callback.bytes.load(Ordering::Relaxed) > 0);
+    assert!(
+        callback
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message.contains("commit"))
+    );
+
+    let mut file = std::fs::File::open(&fixture.archive).unwrap();
+    let container = crate::ContainerHeader::read_from(&mut file).unwrap();
+    let limits = crate::CommitValidationLimits::default();
+    let (commit_header, _, _) =
+        read_commit_at_offset(&mut file, container.first_header_offset, limits).unwrap();
+    let (commit, key) = read_commit_with_password(&mut file, commit_header, limits, None).unwrap();
+    assert!(key.is_none());
+    file.seek(SeekFrom::Start(container.first_header_offset))
+        .unwrap();
+    let header = crate::ValidatedHeader::read_header(&mut file, limits).unwrap();
+    assert!(header.validate_references(&commit.block_indices).is_ok());
+    let error = header.validate_references(&HashSet::new()).unwrap_err();
+    assert!(error.to_string().contains("references unavailable block"));
+}
+
+#[test]
+fn toc_validation_errors_identify_bad_references_and_paths() {
+    let path = ArchivePath::new("folder/file").unwrap();
+    let entry = crate::FileEntry::new(1, vec![7]).unwrap();
+    let change = crate::TocChange::PutFile {
+        path: path.clone(),
+        entry: entry.clone(),
+    };
+    let error = crate::Toc::check_available_blocks(
+        std::slice::from_ref(&change),
+        &std::collections::HashSet::new(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("folder/file"));
+    assert!(error.to_string().contains("7"));
+    let error = crate::FileEntry::new(0, vec![7]).unwrap_err();
+    assert!(error.to_string().contains("block references"));
+
+    let mut toc = crate::Toc::default();
+    let reference = crate::TocChange::PutFile {
+        path,
+        entry: entry.with_source_commit([2, 0, 0, 0]),
+    };
+    let error = toc
+        .apply_archive_commit([3, 0, 0, 0], &[reference])
+        .unwrap_err();
+    assert!(error.to_string().contains("00000002"));
+    assert!(error.to_string().contains("folder/file"));
+
+    toc.apply_commit(&[change]).unwrap();
+    let error = toc
+        .apply_commit(&[crate::TocChange::PutFile {
+            path: ArchivePath::new("folder").unwrap(),
+            entry: crate::FileEntry::new(1, vec![9]).unwrap(),
+        }])
+        .unwrap_err();
+    assert!(error.to_string().contains("folder"));
+}
+
+#[test]
+fn extraction_selection_rejects_conflicting_endpoints_and_external_archives() {
+    let fixture = Fixture::new();
+    let destination = fixture.dir.path().join("selected");
+    let passwords = PasswordSet::default();
+    let filters = FilterSet::default();
+    let mut settings = options(CollisionPolicy::Error, ExistingPolicy::Error);
+    settings.to = Some("00000001");
+    let error = extract_archive_with_selection(
+        fixture.archive(),
+        &destination,
+        settings,
+        CommitSelection {
+            to: Some("00000002"),
+            ..Default::default()
+        },
+        &passwords,
+        None,
+        &filters,
+        ExtractionFrameValidation::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("different last commits"));
+    settings.to = None;
+    let tar = fixture.dir.path().join("external.tar");
+    let error = extract_archive_with_selection(
+        tar.to_str().unwrap(),
+        &destination,
+        settings,
+        CommitSelection::default(),
+        &passwords,
+        None,
+        &filters,
+        ExtractionFrameValidation::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("only supported for ZAR archives")
+    );
+    assert!(!destination.exists());
+}
+
+#[test]
+fn encrypted_reordered_blocks_are_checked_in_file_order() {
+    use std::io::Write;
+
+    let directory = tempfile::tempdir().unwrap();
+    let archive_path = directory.path().join("reordered.zar");
+    let blocks = [
+        crate::BlockFrame::from_stored(4_000_001, b"first").unwrap(),
+        crate::BlockFrame::from_stored(4_000_002, b"second").unwrap(),
+    ];
+    let data_size = blocks
+        .iter()
+        .map(|block| block.encoded_size().unwrap() as u64)
+        .sum();
+    let entry = crate::FileEntry::new(11, vec![4_000_002, 4_000_001])
+        .unwrap()
+        .with_checksum(xxhash_rust::xxh3::xxh3_64(b"secondfirst"));
+    let logical = crate::LogicalHeader::new(vec![crate::TocChange::PutFile {
+        path: ArchivePath::new("reordered").unwrap(),
+        entry,
+    }]);
+    let bytes = logical.encode().unwrap();
+    let header = crate::CommitHeader::new(0, [1, 0, 0, 0], data_size, 0).unwrap();
+    let probe = crate::HeaderFrame::from_uncompressed(
+        header,
+        &bytes,
+        crate::UNENCRYPTED_DESCRIPTOR.to_vec(),
+        1,
+    )
+    .unwrap();
+    let header = crate::CommitHeader::new(
+        0,
+        [1, 0, 0, 0],
+        data_size,
+        probe.encoded_size().unwrap() as u32,
+    )
+    .unwrap();
+    let frame = crate::HeaderFrame::from_uncompressed(
+        header,
+        &bytes,
+        crate::UNENCRYPTED_DESCRIPTOR.to_vec(),
+        1,
+    )
+    .unwrap();
+    let offset = crate::CONTAINER_HEADER_SIZE + crate::HEADER_OFFSET_SIZE + data_size;
+    let mut file = std::fs::File::create(&archive_path).unwrap();
+    crate::ContainerHeader::new(offset)
+        .write_to(&mut file)
+        .unwrap();
+    file.write_all(&0_u64.to_le_bytes()).unwrap();
+    for block in blocks {
+        block.write_to(&mut file).unwrap();
+    }
+    frame.write_to(&mut file).unwrap();
+    file.write_all(&offset.to_le_bytes()).unwrap();
+    drop(file);
+
+    let path = archive_path.to_str().unwrap();
+    encrypt_archive_commits(
+        path,
+        CommitRangeOptions {
+            from_id: "00000001",
+            to_id: "00000001",
+            output: None,
+            passwords: &PasswordSet::default(),
+            strict: true,
+        },
+        b"secret",
+        crate::ContentAead::Aes256Gcm,
+        crate::EncryptionScope::Data,
+    )
+    .unwrap();
+    let locked = check_archive_with_recovery(path, false, None).unwrap();
+    assert_eq!(locked.encrypted_blocks, 2);
+    let error = grep_archive(path, "*", "second", GrepOptions::default()).unwrap_err();
+    assert!(error.to_string().contains("without a password"));
+    let info = info_archive(path, true).unwrap();
+    assert!(info[0].data_encrypted);
+    assert_eq!(info[0].uncompressed_size, Some(11));
+    assert!(info[0].details.is_some());
+    let blocks = info_archive_with_blocks(path, true).unwrap();
+    assert_eq!(blocks[0].blocks.len(), 2);
+    let passwords = PasswordSet::new(Some(b"secret".to_vec()));
+    let report = check_archive_with_recovery_and_passwords(path, false, &passwords).unwrap();
+    assert_eq!(report.checked_blocks, 2);
+    let contents = extract_archive_to_memory_with_passwords_and_filters(
+        path,
+        None,
+        &passwords,
+        None,
+        0,
+        &FilterSet::default(),
+    )
+    .unwrap();
+    assert_eq!(contents["reordered"], b"secondfirst");
+}
+
+#[test]
+fn password_and_recipient_header_can_be_read_and_updated_with_password() {
+    use std::io::Write;
+    use zeroize::Zeroizing;
+
+    let directory = tempfile::tempdir().unwrap();
+    let archive_path = directory.path().join("recipients.zar");
+    let key = Zeroizing::new([7; crate::DEK_SIZE]);
+    let password = b"fixture password";
+    let algorithm = crate::ContentAead::Aes256Gcm;
+    let descriptor = crate::EncryptionDescriptor::PasswordAndRecipients {
+        scope: crate::EncryptionScope::Header,
+        algorithm,
+        nonce: [9; crate::AEAD_NONCE_SIZE],
+        password: crate::wrap_dek_with_password(password, &key, algorithm, 65_536, 3, 1).unwrap(),
+        recipients: vec![crate::RecipientKeyWrap {
+            recipient_id: b"recipient".to_vec(),
+            suite: crate::HpkeSuite::X25519HkdfSha256Aes128Gcm,
+            enc: vec![1; 32],
+            wrapped_dek: vec![2; crate::DEK_SIZE + 16],
+        }],
+    }
+    .encode()
+    .unwrap();
+    let logical = crate::LogicalHeader::new(vec![crate::TocChange::PutDirectory {
+        path: ArchivePath::new("folder").unwrap(),
+    }]);
+    let logical = logical.encode().unwrap();
+    let provisional = crate::CommitHeader::new(0, [1, 0, 0, 0], 0, 0).unwrap();
+    let probe = crate::HeaderFrame::from_uncompressed_encrypted(
+        provisional,
+        &logical,
+        descriptor.clone(),
+        1,
+        &key,
+    )
+    .unwrap();
+    let header =
+        crate::CommitHeader::new(0, [1, 0, 0, 0], 0, probe.encoded_size().unwrap() as u32).unwrap();
+    let frame =
+        crate::HeaderFrame::from_uncompressed_encrypted(header, &logical, descriptor, 1, &key)
+            .unwrap();
+    let offset = crate::CONTAINER_HEADER_SIZE + crate::HEADER_OFFSET_SIZE;
+    let mut file = std::fs::File::create(&archive_path).unwrap();
+    crate::ContainerHeader::new(offset)
+        .write_to(&mut file)
+        .unwrap();
+    file.write_all(&0_u64.to_le_bytes()).unwrap();
+    frame.write_to(&mut file).unwrap();
+    file.write_all(&offset.to_le_bytes()).unwrap();
+    drop(file);
+
+    let path = archive_path.to_str().unwrap();
+    let passwords = PasswordSet::new(Some(password.to_vec()));
+    assert!(
+        list_archive_with_passwords(path, None, &passwords)
+            .unwrap()
+            .get(&ArchivePath::new("folder").unwrap())
+            .is_some()
+    );
+    check_archive_with_recovery_and_passwords(path, false, &passwords).unwrap();
+    update_commit_details(
+        path,
+        "00000001",
+        CommitDetailsUpdate {
+            name: CommitField::Set("named"),
+            ..Default::default()
+        },
+        &passwords,
+    )
+    .unwrap();
+    let info = info_archive_with_passwords(path, false, &passwords).unwrap();
+    assert_eq!(info[0].name.as_deref(), Some("named"));
+    decrypt_archive_commits(
+        path,
+        CommitRangeOptions {
+            from_id: "00000001",
+            to_id: "00000001",
+            output: None,
+            passwords: &passwords,
+            strict: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        info_archive(path, false).unwrap()[0].name.as_deref(),
+        Some("named")
+    );
+
+    for descriptor in [
+        crate::EncryptionDescriptor::Recipients {
+            scope: crate::EncryptionScope::Header,
+            algorithm,
+            nonce: [10; crate::AEAD_NONCE_SIZE],
+            recipients: vec![crate::RecipientKeyWrap {
+                recipient_id: b"recipient".to_vec(),
+                suite: crate::HpkeSuite::X25519HkdfSha256Aes128Gcm,
+                enc: vec![1; 32],
+                wrapped_dek: vec![2; crate::DEK_SIZE + 16],
+            }],
+        },
+        crate::EncryptionDescriptor::Symmetric {
+            scope: crate::EncryptionScope::Header,
+            algorithm,
+            nonce: [11; crate::AEAD_NONCE_SIZE],
+        },
+    ] {
+        let descriptor = descriptor.encode().unwrap();
+        let provisional = crate::CommitHeader::new(0, [1, 0, 0, 0], 0, 0).unwrap();
+        let probe = crate::HeaderFrame::from_uncompressed_encrypted(
+            provisional,
+            &logical,
+            descriptor.clone(),
+            1,
+            &key,
+        )
+        .unwrap();
+        let header =
+            crate::CommitHeader::new(0, [1, 0, 0, 0], 0, probe.encoded_size().unwrap() as u32)
+                .unwrap();
+        let frame =
+            crate::HeaderFrame::from_uncompressed_encrypted(header, &logical, descriptor, 1, &key)
+                .unwrap();
+        let mut file = std::fs::File::create(&archive_path).unwrap();
+        crate::ContainerHeader::new(offset)
+            .write_to(&mut file)
+            .unwrap();
+        file.write_all(&0_u64.to_le_bytes()).unwrap();
+        frame.write_to(&mut file).unwrap();
+        file.write_all(&offset.to_le_bytes()).unwrap();
+        drop(file);
+        let error = list_archive_with_passwords(path, None, &passwords).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot be unlocked with a password")
+        );
+        let error = check_archive_with_recovery_and_passwords(path, false, &passwords).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot be unlocked with a password")
+        );
+    }
+}
+
+#[test]
 fn streaming_readers_roundtrip_with_existing_operations() {
     use std::io::{Cursor, Read};
 
@@ -667,6 +1119,10 @@ fn prepared_extraction_rejects_changed_archive_and_mismatched_history() {
     let prepared =
         PreparedExtraction::new(fixture.archive(), Some("00000001"), &PasswordSet::default())
             .unwrap();
+    let debug = format!("{prepared:?}");
+    assert!(debug.contains("00000001"));
+    assert!(!debug.contains("input/a.txt"));
+    assert!(!debug.contains("alpha content"));
     let destination = fixture.dir.path().join("prepared-output");
     let mut settings = options(CollisionPolicy::Error, ExistingPolicy::Error);
     let error = prepared
@@ -2740,11 +3196,11 @@ fn single_file_extracts_legacy_unindexed_commit() {
 
     let directory = tempfile::tempdir().unwrap();
     let archive_path = directory.path().join("legacy.zar");
-    let frame = crate::BlockFrame::from_uncompressed(0, b"legacy content", 1).unwrap();
+    let frame = crate::BlockFrame::from_uncompressed(5_000_000, b"legacy content", 1).unwrap();
     let frame_size = frame.encoded_size().unwrap() as u64;
     let header = crate::LogicalHeader::new(vec![crate::TocChange::PutFile {
         path: ArchivePath::new("legacy.txt").unwrap(),
-        entry: crate::FileEntry::new(14, vec![0]).unwrap(),
+        entry: crate::FileEntry::new(14, vec![5_000_000]).unwrap(),
     }]);
     let header_bytes = header.encode().unwrap();
     let provisional = crate::CommitHeader::new(0, [1, 0, 0, 0], frame_size, 0).unwrap();
@@ -2784,8 +3240,17 @@ fn single_file_extracts_legacy_unindexed_commit() {
     let with_blocks = info_archive_with_blocks(archive_path.to_str().unwrap(), true).unwrap();
     assert_eq!(info[0].details, with_blocks[0].commit.details);
     assert_eq!(with_blocks[0].blocks.len(), 1);
-    assert_eq!(with_blocks[0].blocks[0].index, 0);
+    assert_eq!(with_blocks[0].blocks[0].index, 5_000_000);
     assert_eq!(info[0].uncompressed_size, Some(14));
+    let matches = grep_archive(
+        archive_path.to_str().unwrap(),
+        "*.txt",
+        "legacy",
+        GrepOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].lines[0].bytes, b"legacy content");
 
     let output = directory.path().join("output");
     extract_single_file(
@@ -2831,6 +3296,18 @@ fn single_file_extracts_legacy_unindexed_commit() {
         extract_archive_to_memory(archive_path.to_str().unwrap(), None, None, None, 0).unwrap();
     assert_eq!(contents["duplicate.txt"], b"legacy content");
     assert_eq!(contents["different.txt"], b"legacy changed");
+    join_archive_with_encoding(
+        archive_path.to_str().unwrap(),
+        "00000001",
+        "00000002",
+        EncodingOptions::default(),
+    )
+    .unwrap();
+    let joined =
+        extract_archive_to_memory(archive_path.to_str().unwrap(), None, None, None, 0).unwrap();
+    assert_eq!(joined["legacy.txt"], b"legacy content");
+    assert_eq!(joined["duplicate.txt"], b"legacy content");
+    assert_eq!(joined["different.txt"], b"legacy changed");
 }
 
 #[test]
@@ -2840,15 +3317,15 @@ fn single_file_rejects_malformed_block_indexes() {
     let directory = tempfile::tempdir().unwrap();
     let archive_path = directory.path().join("indexed.zar");
     let output = directory.path().join("output");
-    let block = crate::BlockFrame::from_stored(0, b"indexed content").unwrap();
+    let block = crate::BlockFrame::from_stored(4_000_001, b"indexed content").unwrap();
     let block_size = block.encoded_size().unwrap() as u64;
     let good = crate::HeaderBlockIndexEntry {
-        index: 0,
+        index: 4_000_001,
         offset: 0,
         encoded_size: block_size,
     };
     let write_archive = |index: Vec<crate::HeaderBlockIndexEntry>, checksum, size| {
-        let mut entry = crate::FileEntry::new(size, vec![0]).unwrap();
+        let mut entry = crate::FileEntry::new(size, vec![good.index]).unwrap();
         entry.checksum = checksum;
         let logical = crate::LogicalHeader::new(vec![crate::TocChange::PutFile {
             path: ArchivePath::new("file").unwrap(),
@@ -2899,6 +3376,12 @@ fn single_file_rejects_malformed_block_indexes() {
     write_archive(vec![good], None, 15);
     extract().unwrap();
     assert_eq!(std::fs::read(&output).unwrap(), b"indexed content");
+    let info = info_archive(archive_path.to_str().unwrap(), true).unwrap();
+    assert_eq!(info[0].uncompressed_size, Some(15));
+    assert!(info[0].details.is_some());
+    let blocks = info_archive_with_blocks(archive_path.to_str().unwrap(), true).unwrap();
+    assert_eq!(blocks[0].blocks[0].index, good.index);
+    assert_eq!(blocks[0].blocks[0].file_count, 1);
 
     for bad in [
         vec![crate::HeaderBlockIndexEntry { offset: 1, ..good }],
@@ -2914,7 +3397,10 @@ fn single_file_rejects_malformed_block_indexes() {
             encoded_size: block_size + 1,
             ..good
         }],
-        vec![crate::HeaderBlockIndexEntry { index: 1, ..good }],
+        vec![crate::HeaderBlockIndexEntry {
+            index: good.index + 1,
+            ..good
+        }],
         vec![
             good,
             crate::HeaderBlockIndexEntry {
@@ -2926,6 +3412,15 @@ fn single_file_rejects_malformed_block_indexes() {
     ] {
         write_archive(bad, None, 15);
         assert!(extract().is_err());
+        assert!(
+            grep_archive(
+                archive_path.to_str().unwrap(),
+                "*",
+                "indexed",
+                GrepOptions::default(),
+            )
+            .is_err()
+        );
     }
     write_archive(
         vec![crate::HeaderBlockIndexEntry {
@@ -3045,6 +3540,9 @@ fn listing_accepts_compressed_blocks_without_declared_content_size() {
         details[&ArchivePath::new("streamed").unwrap()].compressed_size,
         Some(compressed.len() as u64)
     );
+    let info = info_archive_with_blocks(archive_path.to_str().unwrap(), true).unwrap();
+    assert_eq!(info[0].blocks[0].compressed_size, compressed.len() as u64);
+    assert!(info[0].blocks[0].ratio_percent.unwrap() > 0.0);
     let extracted =
         extract_archive_to_memory(archive_path.to_str().unwrap(), None, None, None, 0).unwrap();
     assert_eq!(extracted["streamed"], content);
@@ -3085,6 +3583,16 @@ fn staged_blocks_encrypt_and_round_trip_for_each_content_cipher() {
             );
             let mut encoded = Vec::new();
             encrypted.write_to(&mut encoded).unwrap();
+            let (metadata, prefix, prefix_len) =
+                crate::BlockFrame::parse_metadata_and_prefix(&encoded, encoded.len()).unwrap();
+            assert_eq!(metadata.block_index, 7);
+            assert_eq!(metadata.encoded_size, encoded.len() as u64);
+            assert_eq!(metadata.nonce, encrypted.nonce);
+            assert_eq!(&prefix[..prefix_len], &encrypted.payload[..prefix_len]);
+            assert!(
+                crate::BlockFrame::parse_metadata_and_prefix(&encoded[..24], encoded.len())
+                    .is_err()
+            );
             let decoded = crate::BlockFrame::read_from(&mut &encoded[..], encoded.len()).unwrap();
             assert_eq!(
                 decoded
@@ -3325,6 +3833,294 @@ fn logical_header_rejects_malformed_metadata_and_reference_flags() {
         crate::LogicalHeader::decode(&encoded),
         Err(crate::LogicalHeaderError::InvalidRecord(_))
     ));
+}
+
+#[test]
+fn logical_header_rejects_invalid_entry_metadata_on_read_and_write() {
+    let path = ArchivePath::new("one").unwrap();
+    let metadata = crate::EntryMetadata {
+        path: path.clone(),
+        platform: "custom-platform".to_owned(),
+        owner: None,
+        group: None,
+        permissions: None,
+        modified_unix_millis: None,
+        created_unix_millis: None,
+        accessed_unix_millis: None,
+    };
+    let header = crate::LogicalHeader::new(vec![crate::TocChange::PutDirectory { path }])
+        .with_entry_metadata(vec![metadata.clone()]);
+    let bytes = header.encode().unwrap();
+    let platform = bytes
+        .windows(metadata.platform.len())
+        .position(|window| window == metadata.platform.as_bytes())
+        .unwrap();
+    let path_offset = bytes
+        .windows(3)
+        .position(|window| window == b"one")
+        .unwrap();
+    let expect_error = |bytes: &[u8], expected| {
+        let error = crate::LogicalHeader::decode(bytes).unwrap_err();
+        assert_eq!(error, expected);
+        assert!(!error.to_string().is_empty());
+    };
+
+    let mut invalid = bytes.clone();
+    invalid[path_offset] = 0xff;
+    expect_error(&invalid, crate::LogicalHeaderError::InvalidUtf8Path);
+    invalid = bytes.clone();
+    invalid[platform] = 0xff;
+    expect_error(&invalid, crate::LogicalHeaderError::InvalidUtf8Metadata);
+    invalid = bytes.clone();
+    invalid[platform - 2..platform].copy_from_slice(&0_u16.to_le_bytes());
+    expect_error(&invalid, crate::LogicalHeaderError::InvalidMetadata);
+    invalid = bytes.clone();
+    invalid[platform - 2..platform].copy_from_slice(&65_u16.to_le_bytes());
+    expect_error(&invalid, crate::LogicalHeaderError::LimitExceeded);
+    let flags = platform + metadata.platform.len();
+    for offset in 0..6 {
+        invalid = bytes.clone();
+        invalid[flags + offset] = 2;
+        expect_error(&invalid, crate::LogicalHeaderError::InvalidMetadata);
+    }
+    expect_error(&bytes[..flags + 2], crate::LogicalHeaderError::Truncated);
+
+    let duplicate = header
+        .clone()
+        .with_entry_metadata(vec![metadata.clone(), metadata.clone()]);
+    assert_eq!(
+        duplicate.encode(),
+        Err(crate::LogicalHeaderError::InvalidMetadata)
+    );
+    let mut bad_platform = metadata;
+    bad_platform.platform.clear();
+    assert_eq!(
+        header.with_entry_metadata(vec![bad_platform]).encode(),
+        Err(crate::LogicalHeaderError::InvalidMetadata)
+    );
+}
+
+#[test]
+fn logical_header_rejects_duplicate_metadata_and_encoded_size_limits() {
+    let path_one = ArchivePath::new("one").unwrap();
+    let path_two = ArchivePath::new("two").unwrap();
+    let metadata = |path| crate::EntryMetadata {
+        path,
+        platform: "linux".to_owned(),
+        owner: Some(1),
+        group: None,
+        permissions: None,
+        modified_unix_millis: None,
+        created_unix_millis: None,
+        accessed_unix_millis: None,
+    };
+    let header = crate::LogicalHeader::new(vec![
+        crate::TocChange::PutDirectory {
+            path: path_one.clone(),
+        },
+        crate::TocChange::PutDirectory {
+            path: path_two.clone(),
+        },
+    ])
+    .with_entry_metadata(vec![metadata(path_one), metadata(path_two)]);
+    let encoded = header.encode().unwrap();
+    let mut invalid = encoded.clone();
+    let position = invalid
+        .windows(3)
+        .position(|bytes| bytes == b"two")
+        .unwrap();
+    invalid[position..position + 3].copy_from_slice(b"one");
+    assert_eq!(
+        crate::LogicalHeader::decode(&invalid),
+        Err(crate::LogicalHeaderError::InvalidMetadata)
+    );
+    let entry_metadata_end = encoded
+        .windows(3)
+        .rposition(|bytes| bytes == b"one")
+        .unwrap()
+        - 9;
+    assert_eq!(
+        header.encode_with_limits(crate::LogicalHeaderLimits {
+            max_encoded_size: entry_metadata_end - 1,
+            ..Default::default()
+        }),
+        Err(crate::LogicalHeaderError::LimitExceeded)
+    );
+
+    let header =
+        crate::LogicalHeader::new(Vec::new()).with_metadata(std::collections::HashMap::from([(
+            "key".to_owned(),
+            crate::MetadataType::String("long-value".to_owned()),
+        )]));
+    let encoded = header.encode().unwrap();
+    assert_eq!(
+        header.encode_with_limits(crate::LogicalHeaderLimits {
+            max_encoded_size: encoded.len() - 9,
+            ..Default::default()
+        }),
+        Err(crate::LogicalHeaderError::LimitExceeded)
+    );
+    let indexed = crate::LogicalHeader::new(Vec::new()).with_block_index(Vec::new());
+    let size = indexed.encode().unwrap().len();
+    assert_eq!(
+        indexed.encode_with_limits(crate::LogicalHeaderLimits {
+            max_encoded_size: size - 1,
+            ..Default::default()
+        }),
+        Err(crate::LogicalHeaderError::LimitExceeded)
+    );
+    let mut entry = crate::FileEntry::new(1, vec![0]).unwrap();
+    entry.source_commit = Some(*b"base");
+    let reference = crate::LogicalHeader::new(vec![crate::TocChange::PutFile {
+        path: ArchivePath::new("file").unwrap(),
+        entry,
+    }]);
+    let size = reference.encode().unwrap().len();
+    assert_eq!(
+        reference.encode_with_limits(crate::LogicalHeaderLimits {
+            max_encoded_size: size - 1,
+            ..Default::default()
+        }),
+        Err(crate::LogicalHeaderError::LimitExceeded)
+    );
+}
+
+#[test]
+fn logical_header_rejects_invalid_file_records_and_reports_errors() {
+    let path = ArchivePath::new("record").unwrap();
+    let file = crate::FileEntry::new(4, vec![0]).unwrap();
+    let header = crate::LogicalHeader::with_block_size(
+        vec![crate::TocChange::PutFile {
+            path: path.clone(),
+            entry: file,
+        }],
+        8,
+    );
+    let encoded = header.encode().unwrap();
+    let position = encoded
+        .windows(6)
+        .position(|window| window == b"record")
+        .unwrap();
+    let mut invalid = encoded.clone();
+    invalid[position] = 0xff;
+    let error = crate::LogicalHeader::decode(&invalid).unwrap_err();
+    assert_eq!(error, crate::LogicalHeaderError::InvalidUtf8Path);
+    assert!(error.to_string().contains("UTF-8"));
+    invalid = encoded.clone();
+    invalid[position..position + 6].copy_from_slice(b"../bad");
+    let error = crate::LogicalHeader::decode(&invalid).unwrap_err();
+    assert!(matches!(error, crate::LogicalHeaderError::InvalidPath(_)));
+    assert!(error.to_string().contains("path"));
+    invalid = encoded.clone();
+    invalid[position - 5] = 0xff;
+    let error = crate::LogicalHeader::decode(&invalid).unwrap_err();
+    assert!(matches!(error, crate::LogicalHeaderError::InvalidRecord(_)));
+    assert!(error.to_string().contains("record"));
+    invalid = encoded.clone();
+    invalid.push(0);
+    let error = crate::LogicalHeader::decode(&invalid).unwrap_err();
+    assert_eq!(error, crate::LogicalHeaderError::TrailingData);
+    assert!(error.to_string().contains("trailing"));
+    for limits in [
+        crate::LogicalHeaderLimits {
+            max_path_size: 5,
+            ..Default::default()
+        },
+        crate::LogicalHeaderLimits {
+            max_block_references_per_file: 0,
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            crate::LogicalHeader::decode_with_limits(&encoded, limits),
+            Err(crate::LogicalHeaderError::LimitExceeded)
+        );
+    }
+    invalid = encoded.clone();
+    invalid[position + 6..position + 14].copy_from_slice(&0_u64.to_le_bytes());
+    assert_eq!(
+        crate::LogicalHeader::decode(&invalid),
+        Err(crate::LogicalHeaderError::InvalidFileEntry)
+    );
+    invalid = encoded.clone();
+    *invalid.last_mut().unwrap() = 1;
+    invalid.extend_from_slice(&6_u32.to_le_bytes());
+    assert_eq!(
+        crate::LogicalHeader::decode(&invalid),
+        Err(crate::LogicalHeaderError::InvalidFileEntry)
+    );
+
+    let mut oversized = crate::FileEntry::new(4, vec![0]).unwrap();
+    oversized.offset_in_block = Some(6);
+    let oversized = crate::LogicalHeader::with_block_size(
+        vec![crate::TocChange::PutFile {
+            path: path.clone(),
+            entry: oversized,
+        }],
+        8,
+    );
+    let error = oversized.encode().unwrap_err();
+    assert_eq!(error, crate::LogicalHeaderError::InvalidFileEntry);
+    assert!(error.to_string().contains("file"));
+    let empty = crate::LogicalHeader::with_block_size(Vec::new(), 0);
+    assert_eq!(
+        empty.encode(),
+        Err(crate::LogicalHeaderError::InvalidFileEntry)
+    );
+
+    let mut empty_entry = crate::FileEntry::new(0, Vec::new()).unwrap();
+    empty_entry.source_commit = Some(*b"base");
+    let empty_reference = crate::LogicalHeader::new(vec![crate::TocChange::PutFile {
+        path,
+        entry: empty_entry,
+    }]);
+    assert_eq!(
+        empty_reference.encode(),
+        Err(crate::LogicalHeaderError::InvalidFileEntry)
+    );
+    let mut repeated = crate::FileEntry::new(4, vec![0]).unwrap();
+    repeated.block_indices.push(0);
+    let duplicate_blocks = crate::LogicalHeader::new(vec![crate::TocChange::PutFile {
+        path: ArchivePath::new("duplicate").unwrap(),
+        entry: repeated,
+    }]);
+    assert_eq!(
+        duplicate_blocks.encode(),
+        Err(crate::LogicalHeaderError::InvalidFileEntry)
+    );
+}
+
+#[test]
+fn logical_header_rejects_empty_or_nul_symlink_targets() {
+    let link = |target: &str| {
+        crate::LogicalHeader::new(vec![crate::TocChange::PutSymlink {
+            path: ArchivePath::new("link").unwrap(),
+            target: target.to_owned(),
+        }])
+    };
+    for target in ["", "a\0b"] {
+        assert_eq!(
+            link(target).encode(),
+            Err(crate::LogicalHeaderError::InvalidMetadata)
+        );
+    }
+    let bytes = link("abc").encode().unwrap();
+    let target = bytes
+        .windows(3)
+        .position(|window| window == b"abc")
+        .unwrap();
+    let mut invalid = bytes.clone();
+    invalid[target - 4..target].copy_from_slice(&0_u32.to_le_bytes());
+    assert_eq!(
+        crate::LogicalHeader::decode(&invalid),
+        Err(crate::LogicalHeaderError::LimitExceeded)
+    );
+    invalid = bytes;
+    invalid[target] = 0;
+    assert_eq!(
+        crate::LogicalHeader::decode(&invalid),
+        Err(crate::LogicalHeaderError::InvalidMetadata)
+    );
 }
 
 #[test]
@@ -4580,6 +5376,38 @@ fn filesystem_input_summary_classifies_sizes_and_relative_paths() {
     );
     assert_eq!(summary.total_bytes, 8 * 1024 * 1024 + 17);
     assert!(scan_input_summary(&[PathBuf::from("missing")], directory.path()).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn filesystem_input_summary_counts_links_and_special_files() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::UnixListener;
+
+    let directory = tempfile::tempdir().unwrap();
+    let pipe = directory.path().join("pipe");
+    let pipe_name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(pipe_name.as_ptr(), 0o600) }, 0);
+    std::os::unix::fs::symlink("target", directory.path().join("link")).unwrap();
+    let _socket = UnixListener::bind(directory.path().join("socket")).unwrap();
+    let summary = scan_input_summary(&[directory.path().to_path_buf()], directory.path()).unwrap();
+    assert_eq!(summary.symlinks, 1);
+    assert_eq!(summary.named_pipes, 1);
+    assert_eq!(summary.other_special, 1);
+    let archive = directory.path().join("socket.zar");
+    let error = create_archive_with_options(
+        archive.to_str().unwrap(),
+        &[directory.path().join("socket")],
+        true,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("strict mode"));
+    assert!(!archive.exists());
+    #[cfg(target_os = "linux")]
+    {
+        let summary = scan_input_summary(&[PathBuf::from("/dev/null")], directory.path()).unwrap();
+        assert_eq!(summary.devices, 1);
+    }
 }
 
 #[test]

@@ -1188,6 +1188,61 @@ mod tests {
         assert!(scan_commit_blocks(params(Some(&bytes[..1])), Some(&header), 1, None).is_err());
     }
 
+    #[cfg(not(target_os = "wasi"))]
+    #[test]
+    fn sparse_scans_decode_frames_without_a_declared_content_size() {
+        use crate::{ArchivePath, HeaderBlockIndexEntry};
+        use std::io::Write;
+
+        let content = vec![b'x'; 4096];
+        let mut encoder = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
+        encoder.include_contentsize(false).unwrap();
+        encoder.write_all(&content).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let index = 4_000_001;
+        let mut frame = BlockFrame::from_stored(index, &compressed).unwrap();
+        frame.flags = 0;
+        let mut bytes = Vec::new();
+        frame.write_to(&mut bytes).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("blocks");
+        std::fs::write(&path, &bytes).unwrap();
+        let header = LogicalHeader::with_block_size(
+            vec![
+                TocChange::PutFile {
+                    path: ArchivePath::new("one").unwrap(),
+                    entry: FileEntry::new(content.len() as u64, vec![index]).unwrap(),
+                },
+                TocChange::PutFile {
+                    path: ArchivePath::new("two").unwrap(),
+                    entry: FileEntry::new(content.len() as u64, vec![index]).unwrap(),
+                },
+            ],
+            4096,
+        )
+        .with_block_index(vec![HeaderBlockIndexEntry {
+            index,
+            offset: 0,
+            encoded_size: bytes.len() as u64,
+        }]);
+        let params = |mmap| ScanDataParams {
+            path: path.to_str().unwrap(),
+            data_start: 0,
+            data_section_size: bytes.len() as u64,
+            limits: CommitValidationLimits::default(),
+            mmap,
+        };
+        let sequential = scan_commit_blocks(params(None), Some(&header), 1, None).unwrap();
+        let indexed = scan_commit_blocks(params(Some(&bytes)), Some(&header), 1, None).unwrap();
+        assert_eq!(indexed, sequential);
+        assert_eq!(indexed[0].file_count, 2);
+        assert_eq!(indexed[0].compressed_size, compressed.len() as u64);
+        assert_eq!(
+            indexed[0].ratio_percent,
+            Some(compressed.len() as f64 * 100.0 / content.len() as f64)
+        );
+    }
+
     #[test]
     fn summarize_files_counts_groups_deduplication_and_encrypted_blocks() {
         use crate::{ArchivePath, DeviceKind};
