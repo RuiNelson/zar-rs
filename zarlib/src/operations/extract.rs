@@ -3657,7 +3657,15 @@ fn create_special_entry(
             }
         }
         ExtractedKind::NamedPipe => {
-            if unsafe { libc::mkfifoat(parent.as_raw_fd(), name.as_ptr(), 0o666) } < 0 {
+            #[cfg(not(target_os = "android"))]
+            let result = unsafe { libc::mkfifoat(parent.as_raw_fd(), name.as_ptr(), 0o666) };
+            // The libc crate has no mkfifoat binding for Android; mknodat with
+            // S_IFIFO is the equivalent POSIX call.
+            #[cfg(target_os = "android")]
+            let result = unsafe {
+                libc::mknodat(parent.as_raw_fd(), name.as_ptr(), libc::S_IFIFO | 0o666, 0)
+            };
+            if result < 0 {
                 return Err(io::Error::last_os_error().into());
             }
         }

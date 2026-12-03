@@ -28,6 +28,10 @@ dist/
 node_modules/
 luazarlib/build/
 
+# Swift package build output
+.build/
+.swiftpm/
+
 create-jzarlib-deploy.sh
 
 # Test data is tracked with Git LFS.

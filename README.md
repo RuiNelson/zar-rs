@@ -298,10 +298,13 @@ interfaces; see each package's documentation for its API and limitations.
 | **[`jzarlib-ffm`](./jzarlib-ffm/README.md)** | Java 25+ | Foreign Function & Memory API over `czarlib` |
 | **[`jzarlib-jni`](./jzarlib-jni/README.md)** | Java | JNI shim over `czarlib` |
 | **[`csharpzarlib`](./csharpzarlib/README.md)** | C# (.NET 10) | P/Invoke over `czarlib` |
+| **[`CoreZAR`](./swift/README.md)** | Swift 6 | Swift package over the `czarlib` C ABI (static library built from source) |
 | **[`wasizarlib`](./wasizarlib/README.md)** | WebAssembly / Node.js | WASI Preview 2 component with a WIT interface; Node support via Jco and the Preview 2 shim |
 
 The Go, Java, C#, and Lua wrappers load the `czarlib` shared library, which is built
-with `cargo build -p czarlib`.
+with `cargo build -p czarlib`. The Swift package links a static `czarlib`
+built by `swift/Scripts/build-czarlib.sh` (or `build-xcframework.sh` for Apple
+devices); see the [Swift guide](./swift/README.md).
 
 For streaming regular-file data, consult each binding's streaming
 documentation. Archive input or output must still be seekable; a failed

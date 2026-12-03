@@ -1,0 +1,6 @@
+module CZarLib [system] {
+    header "../../../czarlib/include/czarlib.h"
+    header "corezar_support.h"
+    link "czarlib"
+    export *
+}

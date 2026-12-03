@@ -1,0 +1,408 @@
+name: CoreZAR
+
+# Full platform matrix for the CoreZAR Swift package (Package.swift, swift/).
+# It builds czarlib from source for every platform and architecture, so it is
+# slow and only runs on demand. ci.yml runs a quick Linux build on every PR.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  STATIC_SDK_URL: https://download.swift.org/swift-6.3.3-release/static-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+  STATIC_SDK_CHECKSUM: 87c3eaf908e67c0e13a84367119e12273cec1d2cd3d81f7d74bb36722d6b607b
+  ANDROID_SDK_URL: https://download.swift.org/swift-6.3.3-release/android-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_android.artifactbundle.tar.gz
+  ANDROID_SDK_CHECKSUM: d160cc3206dd1886dae3fef2337af5e25ec034692cd0ec225721c56cc69da7f5
+  ANDROID_NDK_URL: https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+  ANDROID_NDK_CHECKSUM: dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f
+  ANDROID_API: "28"
+  WASM_SDK_URL: https://download.swift.org/swift-6.3.3-release/wasm-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_wasm.artifactbundle.tar.gz
+  WASM_SDK_CHECKSUM: cabfa08b73bb8ac783927ecd15fa386e99d0c139c5f232445067bcf58379cae7
+
+jobs:
+  linux:
+    name: Linux glibc (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container: swift:6.3
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Install build prerequisites
+        run: apt-get update && apt-get install --yes curl gcc git
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
+        with:
+          toolchain: stable
+      - name: Build czarlib static library
+        run: swift/Scripts/build-czarlib.sh
+      - name: Build and test CoreZAR
+        run: swift test
+
+  linux-musl:
+    name: Linux musl static (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container: swift:6.3
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      RUST_TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      SWIFT_SDK: ${{ matrix.arch }}-swift-linux-musl
+    steps:
+      - name: Install build prerequisites
+        run: apt-get update && apt-get install --yes curl gcc git musl-tools file
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
+        with:
+          toolchain: stable
+          targets: ${{ env.RUST_TARGET }}
+      - name: Install Swift Static Linux SDK
+        run: swift sdk install "$STATIC_SDK_URL" --checksum "$STATIC_SDK_CHECKSUM"
+      - name: Build czarlib static library for musl
+        run: swift/Scripts/build-czarlib.sh --target "$RUST_TARGET"
+      # The Static Linux SDK has no XCTest, so link and run a small executable instead.
+      - name: Build and run a static CoreZAR executable
+        run: |
+          export COREZAR_LIB_DIR="$PWD/target/swift/$RUST_TARGET"
+          package_root="$PWD"
+          package_identity="$(basename "$package_root" | tr '[:upper:]' '[:lower:]')"
+          smoke="$RUNNER_TEMP/corezar-musl-smoke"
+          mkdir -p "$smoke/Sources/Smoke"
+          cat > "$smoke/Package.swift" <<EOF
+          // swift-tools-version:6.0
+          import PackageDescription
+          let package = Package(
+              name: "Smoke",
+              dependencies: [.package(path: "$package_root")],
+              targets: [.executableTarget(name: "Smoke", dependencies: [.product(name: "CoreZAR", package: "$package_identity")])]
+          )
+          EOF
+          cat > "$smoke/Sources/Smoke/main.swift" <<'EOF'
+          import CoreZAR
+          import Foundation
+          let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+          try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+          _ = FileManager.default.changeCurrentDirectoryPath(directory.path)
+          try Data("hello musl\nTODO grep\n".utf8).write(to: URL(fileURLWithPath: "note.txt"))
+          let archive = ZARArchive(path: "test.zar")
+          try archive.create(from: ["note.txt"], options: CreateOptions(encryption: Encryption(password: "secret")))
+          try Data("second\n".utf8).write(to: URL(fileURLWithPath: "more.txt"))
+          try archive.add(["more.txt"], options: AddOptions(passwords: "secret"))
+          let paths = try archive.list(passwords: "secret").map(\.path).sorted()
+          let report = try archive.check(passwords: "secret")
+          let content = try archive.contents(of: "note.txt", passwords: "secret")
+          let matches = try archive.grep("TODO", passwords: "secret")
+          let buffer = ZARMemoryStream()
+          try ZARArchive.create(writingTo: buffer, inputs: [ZARStreamInput(path: "s", reader: ZARMemoryStream(Array("stream".utf8)))])
+          buffer.position = 0
+          let output = ZARMemoryStream()
+          try ZARArchive.extractFile("s", from: buffer, to: output)
+          precondition(paths == ["more.txt", "note.txt"], "unexpected listing \(paths)")
+          precondition(report.commits == 2, "unexpected commit count")
+          precondition(content == Array("hello musl\nTODO grep\n".utf8), "unexpected content")
+          precondition(matches.first?.lines.first?.text == "TODO grep", "unexpected grep result")
+          precondition(output.bytes == Array("stream".utf8), "unexpected stream content")
+          print("CoreZAR musl smoke test passed")
+          EOF
+          cd "$smoke"
+          swift build --swift-sdk "$SWIFT_SDK"
+          file .build/debug/Smoke
+          .build/debug/Smoke
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x86_64
+            runner: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
+        with:
+          toolchain: stable
+      - name: Build czarlib static library
+        run: swift/Scripts/build-czarlib.sh
+      - name: Build and test CoreZAR
+        run: swift test
+
+  apple:
+    name: ${{ matrix.platform }} (XCFramework)
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: iOS
+            slices: ios,ios-simulator
+            rust-targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+            sdk: iphoneos
+            tier3: false
+            builds: |
+              generic/platform=iOS;
+              generic/platform=iOS Simulator;
+          - platform: Mac Catalyst
+            slices: maccatalyst
+            rust-targets: aarch64-apple-ios-macabi,x86_64-apple-ios-macabi
+            sdk: macosx
+            tier3: false
+            builds: |
+              generic/platform=macOS,variant=Mac Catalyst;
+          - platform: tvOS
+            slices: tvos,tvos-simulator
+            rust-targets: aarch64-apple-tvos,aarch64-apple-tvos-sim
+            sdk: appletvos
+            download: tvOS
+            tier3: true
+            builds: |
+              generic/platform=tvOS;
+              generic/platform=tvOS Simulator;
+          # arm64_32 does not build yet (constant_time_eq), so devices are arm64 only.
+          - platform: watchOS
+            slices: watchos,watchos-simulator
+            rust-targets: aarch64-apple-watchos,aarch64-apple-watchos-sim
+            sdk: watchos
+            download: watchOS
+            tier3: true
+            builds: |
+              generic/platform=watchOS;arm64
+              generic/platform=watchOS Simulator;
+          # Rust has no x86_64 visionOS simulator target.
+          - platform: visionOS
+            slices: visionos,visionos-simulator
+            rust-targets: aarch64-apple-visionos,aarch64-apple-visionos-sim
+            sdk: xros
+            download: visionOS
+            tier3: false
+            builds: |
+              generic/platform=visionOS;
+              generic/platform=visionOS Simulator;arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installed first so that the stable toolchain below stays the default.
+      - name: Install nightly Rust for tier-3 slices
+        if: matrix.tier3
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
+        with:
+          toolchain: nightly
+          components: rust-src
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust-targets }}
+      - name: Install the platform SDK if missing
+        if: matrix.download
+        env:
+          SDK: ${{ matrix.sdk }}
+          PLATFORM: ${{ matrix.download }}
+        run: xcrun --sdk "$SDK" --show-sdk-path || xcodebuild -downloadPlatform "$PLATFORM"
+      - name: Build CZarLib.xcframework
+        env:
+          SLICES: ${{ matrix.slices }}
+          TIER3: ${{ matrix.tier3 && '--tier3' || '' }}
+        run: swift/Scripts/build-xcframework.sh --platforms "$SLICES" $TIER3
+      - name: Build CoreZAR and its tests
+        env:
+          BUILDS: ${{ matrix.builds }}
+        run: |
+          while IFS=';' read -r destination archs; do
+            [ -n "$destination" ] || continue
+            echo "::group::$destination ${archs:-all architectures}"
+            xcodebuild build-for-testing -scheme CoreZAR -destination "$destination" \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" CODE_SIGNING_ALLOWED=NO \
+              ${archs:+ARCHS=$archs}
+            echo "::endgroup::"
+          done <<< "$BUILDS"
+      - name: Run tests on an iOS simulator
+        if: matrix.platform == 'iOS'
+        run: |
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, items in devices.items() if "iOS" in runtime for d in items if d["name"].startswith("iPhone")))')
+          xcodebuild test -scheme CoreZAR -destination "id=$device" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" CODE_SIGNING_ALLOWED=NO
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-latest
+            build-arch: amd64
+            msvc-arch: x64
+            rust-target: x86_64-pc-windows-msvc
+          - arch: aarch64
+            runner: windows-11-arm
+            build-arch: arm64
+            msvc-arch: arm64
+            rust-target: aarch64-pc-windows-msvc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: ${{ matrix.msvc-arch }}
+      - name: Install Swift
+        uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.3.3-release
+          swift-build: 6.3.3-RELEASE
+          build_arch: ${{ matrix.build-arch }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust-target }}
+      - name: Build czarlib static library
+        shell: pwsh
+        env:
+          RUST_TARGET: ${{ matrix.rust-target }}
+        run: swift\Scripts\build-czarlib.ps1 -Target $env:RUST_TARGET
+      - name: Build and test CoreZAR
+        run: swift test
+
+  android:
+    name: Android (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    container: swift:6.3
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            rust-target: aarch64-linux-android
+            clang: aarch64-linux-android
+          - arch: x86_64
+            rust-target: x86_64-linux-android
+            clang: x86_64-linux-android
+          # armv7 is missing: the pwd crate (via scandir and expanduser) does not
+          # build for armv7-linux-androideabi.
+    env:
+      RUST_TARGET: ${{ matrix.rust-target }}
+      SWIFT_SDK: ${{ matrix.arch }}-unknown-linux-android28
+    steps:
+      - name: Install build prerequisites
+        run: apt-get update && apt-get install --yes curl gcc git unzip
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust-target }}
+      - name: Install the Android NDK
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/ndk.zip" "$ANDROID_NDK_URL"
+          echo "$ANDROID_NDK_CHECKSUM  $RUNNER_TEMP/ndk.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/ndk.zip"
+          echo "ANDROID_NDK_HOME=$(echo "$RUNNER_TEMP"/android-ndk-*)" >> "$GITHUB_ENV"
+      - name: Install the Swift SDK for Android
+        run: |
+          swift sdk install "$ANDROID_SDK_URL" --checksum "$ANDROID_SDK_CHECKSUM"
+          bash "$(find ~/.swiftpm/swift-sdks -name setup-android-sdk.sh | head -n 1)"
+      - name: Build czarlib static library for Android
+        env:
+          CLANG: ${{ matrix.clang }}
+        run: |
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          lower=$(echo "$RUST_TARGET" | tr '-' '_')
+          upper=$(echo "$RUST_TARGET" | tr 'a-z-' 'A-Z_')
+          export "CC_$lower=$bin/$CLANG$ANDROID_API-clang" "AR_$lower=$bin/llvm-ar"
+          export "CARGO_TARGET_${upper}_LINKER=$bin/$CLANG$ANDROID_API-clang"
+          swift/Scripts/build-czarlib.sh --target "$RUST_TARGET" --output "$PWD/target/swift/$RUST_TARGET"
+      # Running Android binaries needs an emulator or device; this links the tests.
+      - name: Build CoreZAR and its tests
+        run: |
+          export COREZAR_LIB_DIR="$PWD/target/swift/$RUST_TARGET"
+          swift build --swift-sdk "$SWIFT_SDK" --build-tests
+
+  wasi:
+    name: WASI (wasm32)
+    runs-on: ubuntu-latest
+    container: swift:6.3
+    steps:
+      - name: Install build prerequisites
+        run: apt-get update && apt-get install --yes curl gcc git
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
+        with:
+          toolchain: stable
+          targets: wasm32-wasip1
+      - name: Install the Swift SDK for WebAssembly
+        run: |
+          swift sdk install "$WASM_SDK_URL" --checksum "$WASM_SDK_CHECKSUM"
+          echo "SWIFT_SDK=$(swift sdk list | grep wasm | grep -v embedded | head -n 1)" >> "$GITHUB_ENV"
+          sysroot=$(find ~/.swiftpm/swift-sdks -type d -name WASI.sdk -path '*wasm32-unknown-wasip1/*' | grep -v embedded | head -n 1)
+          echo "WASI_SYSROOT=$sysroot" >> "$GITHUB_ENV"
+      - name: Build czarlib static library for WASI
+        run: |
+          export CC_wasm32_wasip1=clang AR_wasm32_wasip1=llvm-ar
+          export CFLAGS_wasm32_wasip1="--target=wasm32-wasip1 --sysroot=$WASI_SYSROOT"
+          swift/Scripts/build-czarlib.sh --target wasm32-wasip1
+      - name: Build CoreZAR and its tests
+        run: swift build --swift-sdk "$SWIFT_SDK" --build-tests
+      # `swift test` gives the test bundle no preopened directories, so run it
+      # with WasmKit directly. Tests that create or update archives are left
+      # out: zarlib replaces archives with a rename over the existing file,
+      # which WasmKit reports as not supported.
+      - name: Run tests with WasmKit
+        run: |
+          bundle="$(swift build --swift-sdk "$SWIFT_SDK" --show-bin-path)/CoreZARPackageTests.xctest"
+          suite=CoreZARTests.CoreZARTests
+          tests=""
+          for test in testCommitID testErrors testJSONRoundTrip testMemoryStreamSemantics \
+            testStreamCallbackErrorsArePropagated testStreamingRoundTripInMemory testStreamingWithFiles; do
+            tests="${tests:+$tests,}$suite/$test"
+          done
+          # XCTest needs the working directory (Bundle.main) and /tmp for test files.
+          wasmkit run --dir "$PWD" --dir /tmp --env TMPDIR=/tmp "$bundle" "$tests"

@@ -177,6 +177,29 @@ jobs:
             /tmp/zarc-c j sample.zar --from "$from_id" --to "$to_id"
           )
 
+  swift-package:
+    name: CoreZAR Swift package (Linux)
+    needs: [cargo-fmt, cargo-clippy]
+    runs-on: ubuntu-latest
+    container: swift:6.3
+    steps:
+      - name: Install build prerequisites
+        run: apt-get update && apt-get install --yes curl gcc git
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
+        with:
+          toolchain: stable
+      # Optimized but without fat LTO, which keeps the build fast. The full
+      # platform matrix runs on demand in CoreZAR.yml.
+      - name: Build czarlib static library
+        run: swift/Scripts/build-czarlib.sh -- --config profile.release.lto=false --config profile.release.codegen-units=16
+      - name: Build and test CoreZAR
+        run: swift test
+
   luazarlib:
     name: Lua binding tests
     needs: czarlib
