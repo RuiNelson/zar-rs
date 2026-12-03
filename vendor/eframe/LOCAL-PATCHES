@@ -1,0 +1,13 @@
+eframe 0.38.0, upstream revision 21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67
+Crates.io archive SHA-256:
+3b97e2e4b2c3b6322927d71869d13046eccaf0e7c8dd6f41da503a4d5aca5278
+
+The Glow and WGPU native backends initialize AccessKit for every viewport,
+not only the root window. AccessKit stays enabled while any viewport remains
+active. This preserves native dialogs and their existing interactions.
+
+Remove this override when an upstream release provides equivalent support.
+The workspace override applies to builds from this repository; crates.io
+packages built independently do not inherit workspace dependency patches.
+The original eframe code is available under MIT OR Apache-2.0; the license
+files from the same upstream revision are included in this directory.
