@@ -11,7 +11,11 @@ members = [
     "zarmcp",
     "zarmount",
 ]
+exclude = ["vendor/eframe"]
 resolver = "3"
+
+[patch.crates-io]
+eframe = { path = "vendor/eframe" }
 
 [workspace.package]
 edition = "2024"
