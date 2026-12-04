@@ -1,6 +1,6 @@
 [global]
 disable = ["MD060"]
-exclude = [".agents/**", "ai/**", "swift/Sources/CoreZAR/CoreZAR.docc/**"]
+exclude = [".agents/**", "ai/**", "bindings/swift/Sources/CoreZAR/CoreZAR.docc/**"]
 
 [MD013]
 line-length = 130
