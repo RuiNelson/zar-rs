@@ -11,6 +11,7 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 cxx = "1.0"
 czarlib = { path = "../czarlib" }
+zarlib = { path = "../../zarlib" }
 
 [build-dependencies]
 cxx-build = "1.0"

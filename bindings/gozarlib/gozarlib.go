@@ -133,6 +133,37 @@ func UndoArchive(request any) (json.RawMessage, error) {
 	return execute("undo_archive", request)
 }
 
+// RemoveCommitsOptions supplies optional output and passwords for retained commits.
+type RemoveCommitsOptions struct {
+	Output    *string           `json:"output,omitempty"`
+	Password  *string           `json:"password,omitempty"`
+	Passwords map[string]string `json:"passwords,omitempty"`
+}
+
+// RemoveArchiveCommits removes selected commits and reports whether all retained
+// headers were replay-validated. A nil output replaces the source archive.
+func RemoveArchiveCommits(archive string, commits []string, options RemoveCommitsOptions) (bool, error) {
+	request := struct {
+		Archive string   `json:"archive"`
+		Commits []string `json:"commits"`
+		RemoveCommitsOptions
+	}{archive, commits, options}
+	response, err := execute("remove_archive_commits", request)
+	if err != nil {
+		return false, err
+	}
+	var result struct {
+		ReplayValidated *bool `json:"replay_validated"`
+	}
+	if err := json.Unmarshal(response, &result); err != nil {
+		return false, fmt.Errorf("decode remove_archive_commits response: %w", err)
+	}
+	if result.ReplayValidated == nil {
+		return false, errors.New("remove_archive_commits response missing replay_validated")
+	}
+	return *result.ReplayValidated, nil
+}
+
 // EncryptArchiveCommits encrypts or re-encrypts an inclusive commit range.
 func EncryptArchiveCommits(request any) (json.RawMessage, error) {
 	return execute("encrypt_archive_commits", request)

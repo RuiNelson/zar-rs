@@ -267,6 +267,21 @@ def test_undo_removes_trailing_commits_but_retains_first(
     with pytest.raises(RuntimeError, match="greater than zero"):
         pyzarlib.undo_archive(archive, 0)
 
+def test_remove_selected_commits_to_output(tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    archive = tmp_path / "source.zar"
+    output = tmp_path / "output.zar"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    pyzarlib.create_archive(archive, [first])
+    pyzarlib.add_archive(archive, [second])
+    assert pyzarlib.remove_archive_commits(archive, ["00000002"], output=output)
+    assert pyzarlib.check_archive(archive)["commits"] == 2
+    assert pyzarlib.check_archive(output)["commits"] == 1
+    with pytest.raises(RuntimeError):
+        pyzarlib.remove_archive_commits(archive, ["bad"])
+
 
 def test_add_and_remove_failures_leave_archive_unchanged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

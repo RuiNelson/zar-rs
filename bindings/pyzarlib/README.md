@@ -20,6 +20,11 @@ referencing and source commit IDs and paths. `info_archive` returns a
 `cross_commit_reference_count` per commit and accepts the same password
 arguments; a locked header has a count of `None`.
 
+`remove_archive_commits(archive, commits, *, output=None, password=None,
+passwords=None)` removes selected commit IDs and returns whether all retained
+headers were replay-validated. It replaces the input unless `output` is given.
+Referenced commits cannot be removed.
+
 `create_archive` and `add_archive` accept optional `commit_name` and
 `commit_description` keywords. Use `update_commit_details(archive, commit,
 name=..., description=..., remove_name=False, remove_description=False,

@@ -46,6 +46,12 @@ local function run()
 
     assert(zar.add_archive { archive = archive, paths = { second } })
     assert(#assert(zar.info_archive { archive = archive }) == 2)
+    local removed = temporary(".zar")
+    assert(zar.remove_archive_commits(archive, { "00000002" }, { output = removed }) == true)
+    assert(zar.check_archive { archive = archive }.commits == 2)
+    assert(zar.check_archive { archive = removed }.commits == 1)
+    local value, err = zar.remove_archive_commits(archive, { "bad" })
+    check_error(value, err, "commit ID")
     assert(zar.remove_archive { archive = archive, paths = { second_name } })
     assert(#assert(zar.list_archive { archive = archive }) == 1)
     assert(zar.update_custom_metadata {

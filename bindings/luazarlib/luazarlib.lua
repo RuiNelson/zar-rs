@@ -86,6 +86,36 @@ for _, operation in ipairs(operations) do
     M[operation] = function(request) return M.execute(operation, request) end
 end
 
+function M.remove_archive_commits(archive, commits, options)
+    if type(commits) ~= "table" then return nil, "commits must be an array" end
+    if options == nil then options = {} end
+    if type(options) ~= "table" then return nil, "options must be a table" end
+    local ids, count, maximum = {}, 0, 0
+    for key, id in pairs(commits) do
+        if math.type(key) ~= "integer" or key < 1 or type(id) ~= "string" then
+            return nil, "commits must be a dense array of strings"
+        end
+        ids[key] = id
+        count = count + 1
+        maximum = math.max(maximum, key)
+    end
+    if count ~= maximum then return nil, "commits must be a dense array of strings" end
+    local passwords, err
+    if options.passwords ~= nil then
+        passwords, err = object(options.passwords, "passwords")
+        if not passwords then return nil, err end
+    end
+    local response, err = M.execute("remove_archive_commits", {
+        archive = archive, commits = M.array(ids), output = options.output,
+        password = options.password, passwords = passwords,
+    })
+    if not response then return nil, err end
+    if type(response.replay_validated) ~= "boolean" then
+        return nil, "invalid remove_archive_commits response"
+    end
+    return response.replay_validated
+end
+
 function M.create_archive_from_readers(archive, inputs, options)
     local encoded, err = encode_object(options == nil and {} or options, "options")
     if not encoded then return nil, err end

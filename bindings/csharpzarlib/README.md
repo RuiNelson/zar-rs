@@ -16,6 +16,9 @@ inventory. `InfoArchive` reports per-commit cross-reference counts.
 [C diff schema](../czarlib/README.md).
 `UpdateCommitDetails(request)` changes or removes commit name and description
 using the [C request schema](../czarlib/README.md).
+`RemoveArchiveCommits(archive, commits, output, password, passwords)` removes
+selected commits and returns whether retained history was replay-validated.
+The optional output path leaves the input unchanged; passwords are UTF-8 strings.
 
 The C# wrapper provides `ReadCustomMetadata` and `UpdateCustomMetadata`:
 

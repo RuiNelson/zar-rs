@@ -117,6 +117,13 @@ rust::String cxxzarlib::execute_json(
 );
 ```
 
+For selected commit removal, the generated bridge also exposes
+`remove_archive_commits(archive, commits, options)`, returning whether retained
+history was replay-validated. `RemoveCommitsOptions` uses `has_output` and
+`has_password` to distinguish absent values from empty ones; `password` and
+each `CommitPassword::password` are arbitrary bytes. Without an output path the
+input is replaced. Callers must protect and clear their own password buffers.
+
 Call it with any operation and JSON request supported by the C binding. Every
 operation and its fields are documented in
 [`czarlib/README.md`](../czarlib/README.md). For example:

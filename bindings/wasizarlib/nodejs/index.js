@@ -85,6 +85,15 @@ export async function createWasizarlib({ preopens = {} } = {}) {
       if (handles) throw new Error("component operations cannot be reentered");
       return JSON.parse(operations.execute("update_commit_details", JSON.stringify(request)));
     },
+    removeArchiveCommits(archive, commits, { output, password, passwords } = {}) {
+      if (handles) throw new Error("component operations cannot be reentered");
+      const result = JSON.parse(operations.execute("remove_archive_commits",
+        JSON.stringify({ archive, commits, output, password, passwords })));
+      if (typeof result?.replay_validated !== "boolean") {
+        throw new Error("invalid remove_archive_commits response");
+      }
+      return result.replay_validated;
+    },
     createFromStreams(archive, inputs, {
       encoding_options: encoding = {},
       password,

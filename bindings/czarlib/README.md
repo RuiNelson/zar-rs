@@ -70,6 +70,11 @@ rejects offsets outside the platform's `long` range.
 
 ## C ABI and error handling
 
+`remove_archive_commits` accepts `archive`, an array of commit IDs in `commits`,
+optional `output`, and optional `password`/`passwords`. It returns
+`{"replay_validated": true}` when all retained headers were replayed. Without
+`output`, the input archive is replaced; referenced commits cannot be removed.
+
 Call `czarlib_execute_json(operation, request_json, &response, &error)`. On
 success it returns `0` and sets `response` to an allocated JSON string. On
 request or archive failure it returns `1` and sets `error`. Both output values

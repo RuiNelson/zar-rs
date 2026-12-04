@@ -274,6 +274,33 @@ void test_undo_retains_the_first_commit() {
         "first commit must be retained");
 }
 
+void test_remove_selected_commits() {
+    write_file("selected-first.txt", "first");
+    write_file("selected-second.txt", "second");
+    (void)invoke("create_archive",
+                 R"({"archive":"selected.zar","paths":["selected-first.txt"]})");
+    (void)invoke("add_archive",
+                 R"({"archive":"selected.zar","paths":["selected-second.txt"]})");
+    rust::Vec<rust::String> commits;
+    commits.push_back(rust::String("00000002"));
+    cxxzarlib::RemoveCommitsOptions options{};
+    options.has_output = true;
+    options.output = rust::String("selected-output.zar");
+    require(cxxzarlib::remove_archive_commits("selected.zar", commits, options),
+            "retained history was not replay-validated");
+    require(invoke("check_archive", R"({"archive":"selected.zar"})").find("\"commits\":2")
+                != std::string::npos, "source archive changed");
+    require(invoke("check_archive", R"({"archive":"selected-output.zar"})").find("\"commits\":1")
+                != std::string::npos, "wrong retained commit count");
+    commits.clear();
+    commits.push_back(rust::String("bad"));
+    try {
+        (void)cxxzarlib::remove_archive_commits("selected.zar", commits, options);
+        throw std::runtime_error("invalid commit unexpectedly accepted");
+    } catch (const rust::Error &) {
+    }
+}
+
 void test_encrypt_decrypt_commit_range() {
     write_file("transform-first.txt", "first");
     write_file("transform-second.txt", "second");
@@ -526,6 +553,7 @@ int main() {
         test_add_replace_remove_and_to();
         test_join_and_suffix_preservation();
         test_undo_retains_the_first_commit();
+        test_remove_selected_commits();
         test_encrypt_decrypt_commit_range();
         test_extract_policies_memory_and_encryption();
         test_concurrent_calls();

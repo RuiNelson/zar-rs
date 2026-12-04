@@ -78,6 +78,19 @@ public sealed partial class ZarLibTests : IDisposable
     }
 
     [Fact]
+    public void RemoveArchiveCommitsPreservesSourceWhenOutputIsSpecified()
+    {
+        Write("first.txt", "first");
+        Write("second.txt", "second");
+        ZarLibrary.CreateArchive(new { archive = "history.zar", paths = new[] { "first.txt" } });
+        ZarLibrary.AddArchive(new { archive = "history.zar", paths = new[] { "second.txt" } });
+        Assert.True(ZarLibrary.RemoveArchiveCommits("history.zar", new[] { "00000002" }, "result.zar"));
+        Assert.Contains("\"commits\":2", ZarLibrary.CheckArchive(new { archive = "history.zar" }));
+        Assert.Contains("\"commits\":1", ZarLibrary.CheckArchive(new { archive = "result.zar" }));
+        Assert.Throws<ZarException>(() => ZarLibrary.RemoveArchiveCommits("history.zar", new[] { "bad" }));
+    }
+
+    [Fact]
     public void FullArchiveOperations()
     {
         Fixture();

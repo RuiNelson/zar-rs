@@ -421,6 +421,32 @@ fn undo_archive(py: Python<'_>, archive: PathBuf, commits: usize) -> PyResult<()
 }
 
 #[pyfunction]
+#[pyo3(signature = (archive, commits, *, output = None, password = None, passwords = None))]
+fn remove_archive_commits(
+    py: Python<'_>,
+    archive: PathBuf,
+    commits: Vec<String>,
+    output: Option<PathBuf>,
+    password: Option<Vec<u8>>,
+    passwords: Option<HashMap<String, Vec<u8>>>,
+) -> PyResult<bool> {
+    let archive = archive_string(archive)?;
+    let output = output.map(archive_string).transpose()?;
+    let passwords = password_set(password, passwords)?;
+    py.detach(|| {
+        operations::remove_archive_commits_with_passwords(
+            &archive,
+            &commits,
+            output.as_deref(),
+            &passwords,
+        )
+        .map(|result| result.replay_validated)
+        .map_err(|error| error.to_string())
+    })
+    .map_err(runtime_error)
+}
+
+#[pyfunction]
 #[pyo3(signature = (
     archive,
     from_id,
@@ -1128,6 +1154,7 @@ fn _pyzarlib(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(add_archive, module)?)?;
     module.add_function(wrap_pyfunction!(remove_archive, module)?)?;
     module.add_function(wrap_pyfunction!(undo_archive, module)?)?;
+    module.add_function(wrap_pyfunction!(remove_archive_commits, module)?)?;
     module.add_function(wrap_pyfunction!(join_archive, module)?)?;
     module.add_function(wrap_pyfunction!(encrypt_archive_commits, module)?)?;
     module.add_function(wrap_pyfunction!(decrypt_archive_commits, module)?)?;

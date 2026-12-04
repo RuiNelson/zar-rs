@@ -396,6 +396,17 @@ fn undo(request: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+fn remove_archive_commits(request: &Value) -> Result<Value, String> {
+    let result = operations::remove_archive_commits_with_passwords(
+        required_string(request, "archive")?,
+        &string_list(request, "commits")?,
+        optional_string(request, "output")?,
+        &passwords(request)?,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(json!({ "replay_validated": result.replay_validated }))
+}
+
 fn encrypt_commits(request: &Value) -> Result<Value, String> {
     let archive = required_string(request, "archive")?;
     let from_id = required_string(request, "from_id")?;
@@ -813,6 +824,7 @@ fn execute(operation: &str, request: &Value) -> Result<Value, String> {
         "update_commit_details" => update_commit_details(request),
         "join_archive" => join(request),
         "undo_archive" => undo(request),
+        "remove_archive_commits" => remove_archive_commits(request),
         "encrypt_archive_commits" => encrypt_commits(request),
         "decrypt_archive_commits" => decrypt_commits(request),
         "check_archive" => check(request),
@@ -1276,6 +1288,53 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("first commit must be retained"));
+    }
+
+    #[test]
+    fn remove_archive_commits_json_preserves_source_and_reports_replay() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first.txt");
+        let second = directory.path().join("second.txt");
+        let archive = directory.path().join("source.zar");
+        let output = directory.path().join("output.zar");
+        std::fs::write(&first, b"first").unwrap();
+        std::fs::write(&second, b"second").unwrap();
+        execute_json(
+            "create_archive",
+            &serde_json::json!({"archive": archive, "paths": [first]}).to_string(),
+        )
+        .unwrap();
+        execute_json(
+            "add_archive",
+            &serde_json::json!({"archive": archive, "paths": [second]}).to_string(),
+        )
+        .unwrap();
+        let request = serde_json::json!({
+            "archive": archive, "commits": ["00000002"], "output": output
+        });
+        let result: serde_json::Value = serde_json::from_str(
+            &execute_json("remove_archive_commits", &request.to_string()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["replay_validated"], true);
+        for (path, expected) in [(&archive, 2), (&output, 1)] {
+            let report: serde_json::Value = serde_json::from_str(
+                &execute_json(
+                    "check_archive",
+                    &serde_json::json!({"archive": path}).to_string(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(report["commits"], expected);
+        }
+        assert!(
+            execute_json(
+                "remove_archive_commits",
+                &serde_json::json!({"archive": archive, "commits": ["bad"]}).to_string()
+            )
+            .is_err()
+        );
     }
 
     #[test]

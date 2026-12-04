@@ -135,6 +135,17 @@ public static partial class ZarLibrary
     public static string UpdateCustomMetadata(object request) => Execute("update_custom_metadata", request);
     public static string JoinArchive(object request) => Execute("join_archive", request);
     public static string UndoArchive(object request) => Execute("undo_archive", request);
+    /// <summary>Removes selected commits and returns whether retained history was replay-validated.
+    /// When output is null, the input archive is replaced.</summary>
+    public static bool RemoveArchiveCommits(
+        string archive, IReadOnlyList<string> commits, string? output = null,
+        string? password = null, IReadOnlyDictionary<string, string>? passwords = null)
+    {
+        using var result = JsonDocument.Parse(Execute("remove_archive_commits",
+            new { archive, commits, output, password, passwords }));
+        return result.RootElement.GetProperty("replay_validated").GetBoolean();
+    }
+
     public static string EncryptArchiveCommits(object request) => Execute("encrypt_archive_commits", request);
     public static string DecryptArchiveCommits(object request) => Execute("decrypt_archive_commits", request);
     public static string CheckArchive(object request) => Execute("check_archive", request);

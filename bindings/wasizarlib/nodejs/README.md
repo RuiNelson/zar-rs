@@ -41,6 +41,9 @@ snapshots and returns the decoded category maps described in the
 [C diff schema](../../czarlib/README.md). Password fields are optional.
 `updateCommitDetails(request)` edits commit details using the
 [C request schema](../../czarlib/README.md).
+`removeArchiveCommits(archive, commits, { output, password, passwords })`
+removes selected commit IDs and returns whether retained history was
+replay-validated. The optional output path leaves the input unchanged.
 
 ## Searching archive files
 

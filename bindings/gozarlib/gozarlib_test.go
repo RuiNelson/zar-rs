@@ -101,6 +101,27 @@ func TestDiffArchive(t *testing.T) {
 	}
 }
 
+func TestRemoveArchiveCommits(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.txt")
+	second := filepath.Join(dir, "second.txt")
+	archive := filepath.Join(dir, "source.zar")
+	output := filepath.Join(dir, "result.zar")
+	writeFixture(t, first, []byte("first"))
+	writeFixture(t, second, []byte("second"))
+	call(t, "create_archive", map[string]any{"archive": archive, "paths": []string{first}})
+	call(t, "add_archive", map[string]any{"archive": archive, "paths": []string{second}})
+	validated, err := RemoveArchiveCommits(archive, []string{"00000002"}, RemoveCommitsOptions{Output: &output})
+	if err != nil || !validated {
+		t.Fatalf("remove commits: validated=%v, error=%v", validated, err)
+	}
+	requireContains(t, call(t, "check_archive", map[string]any{"archive": archive}), `"commits":2`)
+	requireContains(t, call(t, "check_archive", map[string]any{"archive": output}), `"commits":1`)
+	if _, err := RemoveArchiveCommits(archive, []string{"bad"}, RemoveCommitsOptions{}); err == nil {
+		t.Fatal("expected invalid commit to fail")
+	}
+}
+
 func TestUpdateCommitDetails(t *testing.T) {
 	dir := t.TempDir()
 	input := filepath.Join(dir, "input.txt")

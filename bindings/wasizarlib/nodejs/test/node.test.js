@@ -98,6 +98,24 @@ test("Node.js returns directional diff maps", async () => {
   }
 });
 
+test("Node.js removes selected commits to a separate archive", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "wasizarlib-remove-"));
+  try {
+    await writeFile(path.join(directory, "first.txt"), "first");
+    await writeFile(path.join(directory, "second.txt"), "second");
+    const { execute, removeArchiveCommits } = await createWasizarlib({ preopens: { "/data": directory } });
+    const archive = "/data/source.zar";
+    execute("create_archive", JSON.stringify({ archive, paths: ["/data/first.txt"] }));
+    execute("add_archive", JSON.stringify({ archive, paths: ["/data/second.txt"] }));
+    assert.equal(removeArchiveCommits(archive, ["00000002"], { output: "/data/result.zar" }), true);
+    assert.equal(JSON.parse(execute("check_archive", JSON.stringify({ archive }))).commits, 2);
+    assert.equal(JSON.parse(execute("check_archive", JSON.stringify({ archive: "/data/result.zar" }))).commits, 1);
+    assert.throws(() => removeArchiveCommits(archive, ["bad"]));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("Node.js updates commit details", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "wasizarlib-details-"));
   try {

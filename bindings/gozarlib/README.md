@@ -9,6 +9,7 @@ and Go functions for every C-wrapper operation:
 - `RemoveArchive`
 - `JoinArchive`
 - `UndoArchive`
+- `RemoveArchiveCommits`
 - `EncryptArchiveCommits`
 - `DecryptArchiveCommits`
 - `CheckArchive`
@@ -31,6 +32,11 @@ archive's internal paths.
 
 `DiffArchive` returns a `json.RawMessage` containing the category maps in the
 [C diff schema](../czarlib/README.md), or an error.
+
+`RemoveArchiveCommits(archive, commits, options)` removes selected commit IDs
+and returns whether retained history was replay-validated. Set `options.Output`
+to write a separate archive; otherwise the input is replaced. Password options
+use the same UTF-8 string conventions as the C JSON API.
 
 The Go wrapper provides `ReadCustomMetadata` and `UpdateCustomMetadata`.
 Requests use the same JSON fields as the C API:

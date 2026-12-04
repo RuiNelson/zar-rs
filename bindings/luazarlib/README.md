@@ -66,6 +66,11 @@ strings and returns `nil, error_message` on operation failure. Invalid argument
 types and strings containing NUL raise Lua errors. JSON inputs and paths must
 be UTF-8. Passwords in requests are plaintext: do not log them.
 
+`remove_archive_commits(archive, commits, options)` removes selected commit
+IDs. It returns a boolean indicating replay validation, or `nil, error` on
+failure. `options` may contain `output`, `password`, and `passwords`; without
+`output`, the input is replaced. A successful result can be `false`.
+
 Lua `nil` cannot represent JSON null in a table; use `zar.null`. Null responses
 also decode to that sentinel. Nonempty sequential tables encode as arrays.
 Use `zar.array({})` for an empty JSON array and `zar.object({})` for an empty
