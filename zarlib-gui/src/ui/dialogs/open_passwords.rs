@@ -95,6 +95,25 @@ fn render_rows(ui: &mut egui::Ui, rows: &mut [OpenPasswordRow], busy: bool) -> e
     )
 }
 
+fn render_open_password_scroll_area(
+    ui: &mut egui::Ui,
+    dialog: &mut OpenPasswordDialog,
+) -> egui::scroll_area::ScrollAreaOutput<()> {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            if render_rows(ui, &mut dialog.rows, dialog.busy).clicked() {
+                dialog.copy_first_password();
+            }
+            if let Some(error) = &dialog.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            if dialog.busy {
+                ui.weak("Checking passwords...");
+            }
+        })
+}
+
 impl ZargApp {
     pub(in crate::ui) fn render_open_password_dialog(&mut self, context: &egui::Context) {
         let Some(dialog) = &mut self.open_password_dialog else {
@@ -137,17 +156,7 @@ impl ZargApp {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.label("Enter passwords for the commits to unlock. Leave a field empty to keep that commit locked.");
                     ui.add_space(8.0);
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if render_rows(ui, &mut dialog.rows, dialog.busy).clicked() {
-                            dialog.copy_first_password();
-                        }
-                        if let Some(error) = &dialog.error {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
-                        if dialog.busy {
-                            ui.weak("Checking passwords...");
-                        }
-                    });
+                    render_open_password_scroll_area(ui, dialog);
                 });
                 if cancel {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -507,6 +516,52 @@ impl ZargApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_password_scrollbar_aligns_with_dialog_edge() {
+        let context = egui::Context::default();
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let (answers, _) = mpsc::channel();
+        let mut dialog = OpenPasswordDialog {
+            rows: (0..20u32)
+                .map(|id| OpenPasswordRow {
+                    id: id.to_le_bytes(),
+                    encrypted: id == 0,
+                    password: String::new(),
+                })
+                .collect(),
+            answers,
+            error: None,
+            busy: false,
+        };
+        for width in [500.0, 700.0] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 150.0));
+            for frame in 0..3 {
+                context
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let right = ui.available_rect_before_wrap().right();
+                            let output = render_open_password_scroll_area(ui, &mut dialog);
+                            assert!(output.content_size.y > output.inner_rect.height());
+                            if frame == 2 {
+                                let scrollbar = ui.ctx().read_response(output.id.with(1)).unwrap();
+                                let expected = right - ui.spacing().scroll.bar_outer_margin;
+                                assert!(
+                                    (scrollbar.rect.right() - expected).abs() <= 1.0,
+                                    "scrollbar ends at {}, expected {expected}",
+                                    scrollbar.rect.right()
+                                );
+                            }
+                        },
+                    )
+                    .drop_without_applying_deltas();
+            }
+        }
+    }
 
     #[test]
     fn unlock_dialog_lists_commits_and_validates_passwords() {
