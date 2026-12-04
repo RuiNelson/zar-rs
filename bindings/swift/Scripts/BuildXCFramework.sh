@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds swift/XCFrameworks/CZarLib.xcframework from source for the CoreZAR Swift
+# Builds bindings/swift/XCFrameworks/CZarLib.xcframework from source for the CoreZAR Swift
 # package. When it exists, Package.swift links it on Apple platforms, which is
 # what iOS, tvOS, watchOS, visionOS and Mac Catalyst builds (Xcode or
 # xcodebuild) need. Requires macOS with Xcode and rustup.
@@ -7,7 +7,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: swift/Scripts/BuildXCFramework.sh [options] [-- extra cargo arguments]
+Usage: bindings/swift/Scripts/BuildXCFramework.sh [options] [-- extra cargo arguments]
 
 Options:
   --platforms LIST   Comma-separated slices (default: macos,ios,ios-simulator).
@@ -35,7 +35,7 @@ After rebuilding, Xcode may need File > Packages > Reset Package Caches.
 EOF
 }
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 platforms="macos,ios,ios-simulator"
 profile="release"
 toolchain=""

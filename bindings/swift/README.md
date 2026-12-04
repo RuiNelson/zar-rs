@@ -1,13 +1,13 @@
 # CoreZAR
 
 `CoreZAR` is the Swift package for the Rust `zarlib` archive library. It wraps
-the C ABI of [`czarlib`](../bindings/czarlib/README.md) in Swift types: archive
+the C ABI of [`czarlib`](../czarlib/README.md) in Swift types: archive
 operations are methods on `ZARArchive`, options and results are structs and
 enums, commit IDs are `CommitID` values, errors are thrown as `ZARError`, and
 streaming uses Swift reader/writer protocols. See [Documentation](#documentation)
 for the DocC reference.
 
-The manifest is [`Package.swift`](../Package.swift) in the repository root; all
+The manifest is [`Package.swift`](../../Package.swift) in the repository root; all
 Swift sources, tests, and build scripts are in this directory.
 
 No binaries are distributed. The native library is always compiled from the
@@ -39,7 +39,7 @@ From the repository root, build the native library for the host and then the
 package:
 
 ```sh
-swift/Scripts/BuildCZarLib.sh
+bindings/swift/Scripts/BuildCZarLib.sh
 swift build
 swift test
 ```
@@ -53,10 +53,10 @@ there is no `czarlib` shared library to deploy.
 Useful options:
 
 ```sh
-swift/Scripts/BuildCZarLib.sh --universal                    # macOS arm64 + x86_64
-swift/Scripts/BuildCZarLib.sh --debug                        # faster Rust build
-swift/Scripts/BuildCZarLib.sh --target aarch64-unknown-linux-gnu --output target/swift/linux-arm64
-swift/Scripts/BuildCZarLib.sh -- --no-default-features       # without mimalloc
+bindings/swift/Scripts/BuildCZarLib.sh --universal                    # macOS arm64 + x86_64
+bindings/swift/Scripts/BuildCZarLib.sh --debug                        # faster Rust build
+bindings/swift/Scripts/BuildCZarLib.sh --target aarch64-unknown-linux-gnu --output target/swift/linux-arm64
+bindings/swift/Scripts/BuildCZarLib.sh -- --no-default-features       # without mimalloc
 ```
 
 On Windows, use PowerShell (or run the shell script from Git Bash):
@@ -72,11 +72,11 @@ For iOS, tvOS, watchOS, visionOS, and Mac Catalyst, build an XCFramework. It
 contains a static library per platform with both architectures merged:
 
 ```sh
-swift/Scripts/BuildXCFramework.sh                     # macOS, iOS, iOS Simulator
-swift/Scripts/BuildXCFramework.sh --platforms all     # every Apple platform
+bindings/swift/Scripts/BuildXCFramework.sh                     # macOS, iOS, iOS Simulator
+bindings/swift/Scripts/BuildXCFramework.sh --platforms all     # every Apple platform
 ```
 
-The result is `swift/XCFrameworks/CZarLib.xcframework` (the folder's `.gitignore`
+The result is `bindings/swift/XCFrameworks/CZarLib.xcframework` (the folder's `.gitignore`
 keeps it out of Git). When it exists,
 `Package.swift` links it on every Apple platform (including macOS), so the
 package can be added to an Xcode project or built with `xcodebuild`:
@@ -96,7 +96,7 @@ builds fail to link. Add them with `--tier3`, which uses nightly Rust and
 
 ```sh
 rustup toolchain install nightly --component rust-src
-swift/Scripts/BuildXCFramework.sh --platforms all --tier3
+bindings/swift/Scripts/BuildXCFramework.sh --platforms all --tier3
 ```
 
 Rust has no x86_64 visionOS simulator target, so visionOS simulator builds
@@ -125,7 +125,7 @@ prints the build command:
 sudo apt-get install musl-tools                     # musl-gcc for zstd's C code
 rustup target add x86_64-unknown-linux-musl
 swift sdk install <Static Linux SDK URL> --checksum <checksum>
-swift/Scripts/BuildCZarLib.sh --target x86_64-unknown-linux-musl
+bindings/swift/Scripts/BuildCZarLib.sh --target x86_64-unknown-linux-musl
 COREZAR_LIB_DIR=$PWD/target/swift/x86_64-unknown-linux-musl \
     swift build --swift-sdk x86_64-swift-linux-musl
 ```
@@ -148,7 +148,7 @@ The manifest reads three environment variables:
 | --- | --- |
 | `COREZAR_LIB_DIR` | Link the static library in this directory instead of `target/swift/<platform>/`. Use it when cross-compiling with `swift build --swift-sdk …`, including Linux musl. |
 | `COREZAR_USE_SYSTEM_LIB=1` | Add no search paths: `czarlib` must be on the linker's default search path (for example `/usr/local/lib`). The manifest then uses no unsafe flags, so the package can be consumed as a versioned dependency. |
-| `COREZAR_NO_XCFRAMEWORK=1` | Ignore `swift/XCFrameworks/CZarLib.xcframework`. |
+| `COREZAR_NO_XCFRAMEWORK=1` | Ignore `bindings/swift/XCFrameworks/CZarLib.xcframework`. |
 
 Without `COREZAR_USE_SYSTEM_LIB`, the manifest passes `-L` linker flags, which
 SwiftPM only accepts for root packages and for dependencies referenced by path,
@@ -171,7 +171,7 @@ bash ~/.swiftpm/swift-sdks/<android bundle>/swift-android/scripts/setup-android-
 ndk_bin=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin   # darwin-x86_64 on macOS
 export CC_aarch64_linux_android=$ndk_bin/aarch64-linux-android28-clang
 export AR_aarch64_linux_android=$ndk_bin/llvm-ar
-swift/Scripts/BuildCZarLib.sh --target aarch64-linux-android --output "$PWD/target/swift/aarch64-linux-android"
+bindings/swift/Scripts/BuildCZarLib.sh --target aarch64-linux-android --output "$PWD/target/swift/aarch64-linux-android"
 COREZAR_LIB_DIR=$PWD/target/swift/aarch64-linux-android \
     swift build --swift-sdk aarch64-unknown-linux-android28
 ```
@@ -188,7 +188,7 @@ disables the `mimalloc` feature for `wasm32` targets automatically:
 ```sh
 export CC_wasm32_wasip1=clang AR_wasm32_wasip1=llvm-ar
 export CFLAGS_wasm32_wasip1="--target=wasm32-wasip1 --sysroot=/path/to/wasm32-unknown-wasip1/WASI.sdk"
-swift/Scripts/BuildCZarLib.sh --target wasm32-wasip1
+bindings/swift/Scripts/BuildCZarLib.sh --target wasm32-wasip1
 swift build --swift-sdk swift-6.2.4-RELEASE_wasm
 ```
 
@@ -215,11 +215,11 @@ Swift package does not need. Whoever clones the app later runs
 `git clone --recurse-submodules` (or `git submodule update --init`).
 
 Build the native library inside the submodule. The results stay in the
-submodule (`target/swift/` and `swift/XCFrameworks/`), which Git ignores:
+submodule (`target/swift/` and `bindings/swift/XCFrameworks/`), which Git ignores:
 
 ```sh
-Vendored/zar-rs/swift/Scripts/BuildCZarLib.sh        # this machine: macOS, Linux, …
-Vendored/zar-rs/swift/Scripts/BuildXCFramework.sh    # iOS and the other Apple platforms
+Vendored/zar-rs/bindings/swift/Scripts/BuildCZarLib.sh        # this machine: macOS, Linux, …
+Vendored/zar-rs/bindings/swift/Scripts/BuildXCFramework.sh    # iOS and the other Apple platforms
 ```
 
 Then depend on it by path in the app's `Package.swift`. The package identity is
@@ -253,7 +253,7 @@ library:
 
 ```sh
 git submodule update --remote Vendored/zar-rs
-Vendored/zar-rs/swift/Scripts/BuildCZarLib.sh
+Vendored/zar-rs/bindings/swift/Scripts/BuildCZarLib.sh
 ```
 
 ## Documentation
@@ -308,7 +308,7 @@ try archive.extract(to: "restored", options: ExtractOptions(selection: .upTo(1))
 ```
 
 Source paths may also be `.zip`, `.7z`, `.rar`, `.iso`, `.tar`, `.tar.gz`,
-`.tgz`, or `.gz` files; the [C guide](../bindings/czarlib/README.md) documents the limits
+`.tgz`, or `.gz` files; the [C guide](../czarlib/README.md) documents the limits
 of these imports. For the raw JSON dispatcher behind the typed API, see
 `ZARLibrary.executeJSON(_:request:)`.
 

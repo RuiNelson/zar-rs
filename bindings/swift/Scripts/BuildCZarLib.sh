@@ -10,7 +10,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: swift/Scripts/BuildCZarLib.sh [options] [-- extra cargo arguments]
+Usage: bindings/swift/Scripts/BuildCZarLib.sh [options] [-- extra cargo arguments]
 
 Options:
   --target TRIPLE     Rust target triple (default: the host triple).
@@ -30,7 +30,7 @@ Extra cargo arguments are passed through, e.g. -- --no-default-features
 EOF
 }
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 target=""
 profile="release"
 output=""
@@ -68,7 +68,7 @@ platform_of() {
     case "$1" in
         *-apple-darwin) echo macos ;;
         *-apple-*)
-            echo "error: $1 is an Apple mobile target; use swift/Scripts/BuildXCFramework.sh" >&2
+            echo "error: $1 is an Apple mobile target; use bindings/swift/Scripts/BuildXCFramework.sh" >&2
             return 1 ;;
         *-linux-android* | *-linux-androideabi*) echo android ;;
         *-linux-musl*) echo linux-musl ;;

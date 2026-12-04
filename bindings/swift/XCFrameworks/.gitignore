@@ -1,0 +1,3 @@
+# XCFrameworks are built locally by bindings/swift/Scripts/BuildXCFramework.sh and never committed.
+*
+!.gitignore

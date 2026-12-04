@@ -2,16 +2,16 @@
 //
 // CoreZAR: Swift bindings for the ZAR archive library.
 //
-// The Swift sources live in `swift/`. CoreZAR wraps the C ABI of the `czarlib`
+// The Swift sources live in `bindings/swift/`. CoreZAR wraps the C ABI of the `czarlib`
 // Rust crate, which is always built from source on the developer's machine;
 // this package ships no prebuilt binaries. Build the native library first:
 //
-//   swift/Scripts/BuildCZarLib.sh            # macOS, Linux, Android, WASI, Windows (Git Bash)
-//   swift/Scripts/BuildCZarLib.ps1           # Windows (PowerShell)
-//   swift/Scripts/BuildXCFramework.sh        # iOS, tvOS, watchOS, visionOS, Mac Catalyst, macOS
+//   bindings/swift/Scripts/BuildCZarLib.sh            # macOS, Linux, Android, WASI, Windows (Git Bash)
+//   bindings/swift/Scripts/BuildCZarLib.ps1           # Windows (PowerShell)
+//   bindings/swift/Scripts/BuildXCFramework.sh        # iOS, tvOS, watchOS, visionOS, Mac Catalyst, macOS
 //
 // The scripts put a static library in `target/swift/<platform>/` (or an
-// XCFramework in `swift/XCFrameworks/CZarLib.xcframework`), which this manifest
+// XCFramework in `bindings/swift/XCFrameworks/CZarLib.xcframework`), which this manifest
 // links. Environment variables read here:
 //
 //   COREZAR_LIB_DIR         Directory containing the static czarlib library to link
@@ -21,7 +21,7 @@
 //                           must then be on the linker's default search path
 //                           (for example /usr/local/lib), which lets the package be
 //                           consumed as a versioned dependency.
-//   COREZAR_NO_XCFRAMEWORK  When set to 1, ignore swift/XCFrameworks/CZarLib.xcframework.
+//   COREZAR_NO_XCFRAMEWORK  When set to 1, ignore bindings/swift/XCFrameworks/CZarLib.xcframework.
 
 import Foundation
 import PackageDescription
@@ -119,7 +119,7 @@ func recordedLinkerSettings(in directory: String, condition: BuildSettingConditi
 
 let explicitLibraryDirectory = environment["COREZAR_LIB_DIR"].flatMap { $0.isEmpty ? nil : $0 }
 let useSystemLibrary = isEnabled("COREZAR_USE_SYSTEM_LIB")
-let xcframeworkPath = "swift/XCFrameworks/CZarLib.xcframework"
+let xcframeworkPath = "bindings/swift/XCFrameworks/CZarLib.xcframework"
 
 #if os(macOS)
 let useXCFramework = explicitLibraryDirectory == nil && !useSystemLibrary && !isEnabled("COREZAR_NO_XCFRAMEWORK")
@@ -169,7 +169,7 @@ if let explicitLibraryDirectory, !useSystemLibrary {
 }
 
 // iOS, tvOS, watchOS, visionOS and Mac Catalyst link the XCFramework built by
-// swift/Scripts/BuildXCFramework.sh (or COREZAR_LIB_DIR for a single slice).
+// bindings/swift/Scripts/BuildXCFramework.sh (or COREZAR_LIB_DIR for a single slice).
 let appleMobileCondition = BuildSettingCondition.when(platforms: applePlatforms)
 linkerSettings += ["objc", "iconv"].map { .linkedLibrary($0, appleMobileCondition) }
 linkerSettings += ["Foundation", "CoreFoundation"].map { .linkedFramework($0, appleMobileCondition) }
@@ -179,7 +179,7 @@ linkerSettings.append(.linkedFramework("IOKit", .when(platforms: [.iOS, .visionO
 let nativeTarget: Target =
     useXCFramework
     ? .binaryTarget(name: "CZarLib", path: xcframeworkPath)
-    : .systemLibrary(name: "CZarLib", path: "swift/Sources/CZarLib")
+    : .systemLibrary(name: "CZarLib", path: "bindings/swift/Sources/CZarLib")
 
 let package = Package(
     name: "CoreZAR",
@@ -200,7 +200,7 @@ let package = Package(
         // wasm32-wasip1 but missing from the Swift SDK's wasi-libc.
         .target(
             name: "CZarLibWASISupport",
-            path: "swift/Sources/CZarLibWASISupport"
+            path: "bindings/swift/Sources/CZarLibWASISupport"
         ),
         .target(
             name: "CoreZAR",
@@ -208,13 +208,13 @@ let package = Package(
                 "CZarLib",
                 .target(name: "CZarLibWASISupport", condition: .when(platforms: [.wasi])),
             ],
-            path: "swift/Sources/CoreZAR",
+            path: "bindings/swift/Sources/CoreZAR",
             linkerSettings: linkerSettings
         ),
         .testTarget(
             name: "CoreZARTests",
             dependencies: ["CoreZAR"],
-            path: "swift/Tests/CoreZARTests"
+            path: "bindings/swift/Tests/CoreZARTests"
         ),
     ],
     swiftLanguageModes: [.v6]

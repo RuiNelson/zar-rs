@@ -196,7 +196,7 @@ jobs:
       # Optimized but without fat LTO, which keeps the build fast. The full
       # platform matrix runs on demand in CoreZAR.yml.
       - name: Build czarlib static library
-        run: swift/Scripts/BuildCZarLib.sh -- --config profile.release.lto=false --config profile.release.codegen-units=16
+        run: bindings/swift/Scripts/BuildCZarLib.sh -- --config profile.release.lto=false --config profile.release.codegen-units=16
       - name: Build and test CoreZAR
         run: swift test
 

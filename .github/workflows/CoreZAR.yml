@@ -1,6 +1,6 @@
 name: CoreZAR
 
-# Full platform matrix for the CoreZAR Swift package (Package.swift, swift/).
+# Full platform matrix for the CoreZAR Swift package (Package.swift, bindings/swift/).
 # It builds czarlib from source for every platform and architecture, so it is
 # slow and only runs on demand. ci.yml runs a quick Linux build on every PR.
 on:
@@ -52,7 +52,7 @@ jobs:
         with:
           toolchain: stable
       - name: Build czarlib static library
-        run: swift/Scripts/BuildCZarLib.sh
+        run: bindings/swift/Scripts/BuildCZarLib.sh
       - name: Build and test CoreZAR
         run: swift test
 
@@ -86,7 +86,7 @@ jobs:
       - name: Install Swift Static Linux SDK
         run: swift sdk install "$STATIC_SDK_URL" --checksum "$STATIC_SDK_CHECKSUM" --swift-sdks-path "$SWIFT_SDKS_PATH"
       - name: Build czarlib static library for musl
-        run: swift/Scripts/BuildCZarLib.sh --target "$RUST_TARGET"
+        run: bindings/swift/Scripts/BuildCZarLib.sh --target "$RUST_TARGET"
       # The Static Linux SDK has no XCTest, so link and run a small executable instead.
       - name: Build and run a static CoreZAR executable
         run: |
@@ -157,7 +157,7 @@ jobs:
         with:
           toolchain: stable
       - name: Build czarlib static library
-        run: swift/Scripts/BuildCZarLib.sh
+        run: bindings/swift/Scripts/BuildCZarLib.sh
       - name: Build and test CoreZAR
         run: swift test
 
@@ -239,7 +239,7 @@ jobs:
         env:
           SLICES: ${{ matrix.slices }}
           TIER3: ${{ matrix.tier3 && '--tier3' || '' }}
-        run: swift/Scripts/BuildXCFramework.sh --platforms "$SLICES" $TIER3
+        run: bindings/swift/Scripts/BuildXCFramework.sh --platforms "$SLICES" $TIER3
       - name: Build CoreZAR and its tests
         env:
           BUILDS: ${{ matrix.builds }}
@@ -354,7 +354,7 @@ jobs:
           upper=$(echo "$RUST_TARGET" | tr 'a-z-' 'A-Z_')
           export "CC_$lower=$bin/$CLANG$ANDROID_API-clang" "AR_$lower=$bin/llvm-ar"
           export "CARGO_TARGET_${upper}_LINKER=$bin/$CLANG$ANDROID_API-clang"
-          swift/Scripts/BuildCZarLib.sh --target "$RUST_TARGET" --output "$PWD/target/swift/$RUST_TARGET"
+          bindings/swift/Scripts/BuildCZarLib.sh --target "$RUST_TARGET" --output "$PWD/target/swift/$RUST_TARGET"
       # Running Android binaries needs an emulator or device; this links the tests.
       - name: Build CoreZAR and its tests
         run: |
@@ -389,7 +389,7 @@ jobs:
         run: |
           export CC_wasm32_wasip1=clang AR_wasm32_wasip1=llvm-ar
           export CFLAGS_wasm32_wasip1="--target=wasm32-wasip1 --sysroot=$WASI_SYSROOT"
-          swift/Scripts/BuildCZarLib.sh --target wasm32-wasip1
+          bindings/swift/Scripts/BuildCZarLib.sh --target wasm32-wasip1
       - name: Build CoreZAR and its tests
         run: swift build --swift-sdk "$SWIFT_SDK" --swift-sdks-path "$SWIFT_SDKS_PATH" --build-tests
       # `swift test` gives the test bundle no preopened directories, so run it
