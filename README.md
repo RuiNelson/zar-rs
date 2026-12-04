@@ -18,7 +18,7 @@ request guidance.
 - **[`zarg`](./zarlib-gui/README.md)** is the egui desktop archive manager.
 - **[`zarlib`](./zarlib/README.md)** is the reusable archive
   format and operations library.
-- **[`zcopy`](./zcopy/README.md)** copies file trees between machines over the
+- **[`zcopy`](./apps/zcopy/README.md)** copies file trees between machines over the
   network using compressed, optionally encrypted ZAR batches. It can update
   missing or newer files on the destination or save a complete packed archive.
 - **[`zarmcp`](./zarmcp/README.md)** provides local MCP tools for AI clients to
@@ -117,7 +117,7 @@ Highlights:
 - **Search without extraction.** Grep archive contents in parallel with
   filename filters, regular expressions, and optional context using
   [`zarc grep`](./zarlib-cli/README.md#search-archived-files), zarg Find,
-  or the [Python API](./pyzarlib/README.md#searching-archive-files).
+  or the [Python API](./bindings/pyzarlib/README.md#searching-archive-files).
 - **Desktop workflows.** `zarg` supports drag-and-drop, selected-file
   extraction, archive testing and benchmarking, and file-manager context
   actions for creating, opening, extracting, and testing archives.
@@ -278,7 +278,7 @@ precautions.
   commits when a complete result is required.
 - `zcopy` is a one-way copy, not a mirror: it does not propagate deletions
   and compares whole-second modification times rather than file contents.
-  See its [README](./zcopy/README.md) for cache and concurrency details.
+  See its [README](./apps/zcopy/README.md) for cache and concurrency details.
 - Compression ratio depends on data and settings. Some 7z configurations
   produce smaller archives in the provided benchmarks.
 
@@ -290,16 +290,16 @@ interfaces; see each package's documentation for its API and limitations.
 
 | Package | Language/runtime | Mechanism |
 | --------- | ---------- | ----------- |
-| **[`pyzarlib`](./pyzarlib/README.md)** | Python | PyO3 extension module |
-| **[`czarlib`](./czarlib/README.md)** | C | JSON and streaming C ABI (shared/static library and header) |
-| **[`cxxzarlib`](./cxxzarlib/README.md)** | C++ | CXX bridge |
-| **[`gozarlib`](./gozarlib/README.md)** | Go | cgo over `czarlib` |
-| **[`luazarlib`](./luazarlib/README.md)** | Lua 5.4 | Lua C module over `czarlib` |
-| **[`jzarlib-ffm`](./jzarlib-ffm/README.md)** | Java 25+ | Foreign Function & Memory API over `czarlib` |
-| **[`jzarlib-jni`](./jzarlib-jni/README.md)** | Java | JNI shim over `czarlib` |
-| **[`csharpzarlib`](./csharpzarlib/README.md)** | C# (.NET 10) | P/Invoke over `czarlib` |
+| **[`pyzarlib`](./bindings/pyzarlib/README.md)** | Python | PyO3 extension module |
+| **[`czarlib`](./bindings/czarlib/README.md)** | C | JSON and streaming C ABI (shared/static library and header) |
+| **[`cxxzarlib`](./bindings/cxxzarlib/README.md)** | C++ | CXX bridge |
+| **[`gozarlib`](./bindings/gozarlib/README.md)** | Go | cgo over `czarlib` |
+| **[`luazarlib`](./bindings/luazarlib/README.md)** | Lua 5.4 | Lua C module over `czarlib` |
+| **[`jzarlib-ffm`](./bindings/jzarlib-ffm/README.md)** | Java 25+ | Foreign Function & Memory API over `czarlib` |
+| **[`jzarlib-jni`](./bindings/jzarlib-jni/README.md)** | Java | JNI shim over `czarlib` |
+| **[`csharpzarlib`](./bindings/csharpzarlib/README.md)** | C# (.NET 10) | P/Invoke over `czarlib` |
 | **[`CoreZAR`](./swift/README.md)** | Swift 6 | Swift package over the `czarlib` C ABI (static library built from source) |
-| **[`wasizarlib`](./wasizarlib/README.md)** | WebAssembly / Node.js | WASI Preview 2 component with a WIT interface; Node support via Jco and the Preview 2 shim |
+| **[`wasizarlib`](./bindings/wasizarlib/README.md)** | WebAssembly / Node.js | WASI Preview 2 component with a WIT interface; Node support via Jco and the Preview 2 shim |
 
 The Go, Java, C#, and Lua wrappers load the `czarlib` shared library, which is built
 with `cargo build -p czarlib`. The Swift package links a static `czarlib`
@@ -574,7 +574,7 @@ and the [header format](./doc/zar-file-format.md#header-frame) for details.
    selects an earlier commit. Read the [limitations](#limitations) before
    relying on timestamp, symlink, device, or encrypted-history restoration.
 
-For off-machine transfer, see the [zcopy guide](./zcopy/README.md); unpack
+For off-machine transfer, see the [zcopy guide](./apps/zcopy/README.md); unpack
 mode is a one-way update, not a deletion-propagating mirror.
 
 ### Troubleshooting

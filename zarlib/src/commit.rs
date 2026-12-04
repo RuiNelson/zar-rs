@@ -146,7 +146,7 @@ impl ValidatedCommit {
         commit_header: CommitHeader,
         limits: CommitValidationLimits,
     ) -> Result<Self, FramingError> {
-        Self::read_body_internal(reader, commit_header, limits, None, true)
+        Self::read_body_internal(reader, commit_header, limits, None, true, None)
     }
 
     /// Validate a commit body and authenticate/decompress encrypted content with its DEK.
@@ -156,7 +156,17 @@ impl ValidatedCommit {
         limits: CommitValidationLimits,
         key: &[u8; crate::DEK_SIZE],
     ) -> Result<Self, FramingError> {
-        Self::read_body_internal(reader, commit_header, limits, Some(key), true)
+        Self::read_body_internal(reader, commit_header, limits, Some(key), true, None)
+    }
+
+    pub(crate) fn read_body_with_expanded_budget(
+        reader: &mut (impl Read + std::io::Seek),
+        commit_header: CommitHeader,
+        limits: CommitValidationLimits,
+        key: Option<&[u8; crate::DEK_SIZE]>,
+        remaining: &mut u64,
+    ) -> Result<Self, FramingError> {
+        Self::read_body_internal(reader, commit_header, limits, key, true, Some(remaining))
     }
 
     pub(crate) fn read_body_framing(
@@ -165,7 +175,7 @@ impl ValidatedCommit {
         limits: CommitValidationLimits,
         key: Option<&[u8; crate::DEK_SIZE]>,
     ) -> Result<Self, FramingError> {
-        Self::read_body_internal(reader, commit_header, limits, key, false)
+        Self::read_body_internal(reader, commit_header, limits, key, false, None)
     }
 
     fn read_body_internal(
@@ -174,6 +184,7 @@ impl ValidatedCommit {
         limits: CommitValidationLimits,
         key: Option<&[u8; crate::DEK_SIZE]>,
         validate_content: bool,
+        mut remaining: Option<&mut u64>,
     ) -> Result<Self, FramingError> {
         commit_header.validate()?;
 
@@ -254,20 +265,32 @@ impl ValidatedCommit {
             {
                 return Err(FramingError::InvalidDescriptor);
             }
-            if validate_content
+            let max_output_size =
+                remaining
+                    .as_deref()
+                    .map_or(limits.max_uncompressed_block_size, |budget| {
+                        limits
+                            .max_uncompressed_block_size
+                            .min(usize::try_from(*budget).unwrap_or(usize::MAX))
+                    });
+            let expanded_size = if validate_content
                 && encrypted
                 && let Some(key) = key
             {
                 let algorithm =
                     content_algorithm(&encryption).ok_or(FramingError::InvalidDescriptor)?;
-                frame.uncompressed_encrypted(
-                    &commit_header,
-                    key,
-                    algorithm,
-                    limits.max_uncompressed_block_size,
-                )?;
+                frame
+                    .uncompressed_encrypted(&commit_header, key, algorithm, max_output_size)?
+                    .len()
             } else if validate_content && !encrypted && !data_is_encrypted_inner(&encryption) {
-                frame.uncompressed_at_most(limits.max_uncompressed_block_size)?;
+                frame.uncompressed_at_most(max_output_size)?.len()
+            } else {
+                0
+            };
+            if let Some(budget) = remaining.as_deref_mut() {
+                *budget = budget
+                    .checked_sub(expanded_size as u64)
+                    .ok_or(FramingError::InvalidSize)?;
             }
             block_count += 1;
         }

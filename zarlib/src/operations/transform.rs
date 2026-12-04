@@ -1,6 +1,8 @@
 use super::common::{
     PasswordSet, TEMP_FILE_ID, TemporaryFiles, parse_commit_id, read_commit_at_offset,
-    read_first_header_offset, read_header_with_passwords, unique_temp_file_id,
+    read_commit_at_offset_from_reader, read_first_header_offset,
+    read_first_header_offset_from_reader, read_header_with_passwords,
+    read_header_with_passwords_from_reader, unique_temp_file_id,
 };
 use crate::{
     BlockFrame, CommitHeader, CommitValidationLimits, ContentAead, EncryptionDescriptor,
@@ -37,6 +39,97 @@ struct CommitInfo {
     commit_header: CommitHeader,
 }
 
+/// Encrypts a bounded, unencrypted single-commit archive while preserving its metadata.
+///
+/// Both the encoded archive and its expanded data must fit `max_archive_bytes`.
+pub fn encrypt_single_commit_from_bytes_with_limits(
+    bytes: &[u8],
+    password: &[u8],
+    algorithm: ContentAead,
+    scope: EncryptionScope,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if bytes.len() as u64 > max_archive_bytes || password.is_empty() || limits.max_commits == 0 {
+        return Err("invalid archive size, password, or commit limit".into());
+    }
+    let mut input = io::Cursor::new(bytes);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut input,
+        super::CommitSelection::default(),
+        &PasswordSet::default(),
+        limits,
+    )?;
+    input.set_position(0);
+    let header_offset = read_first_header_offset_from_reader(&mut input)?;
+    let (commit_header, data_start, next) =
+        read_commit_at_offset_from_reader(&mut input, header_offset, limits.validation)?;
+    if next != 0 || data_start < crate::CONTAINER_HEADER_SIZE + HEADER_OFFSET_SIZE {
+        return Err("archive must contain exactly one commit".into());
+    }
+    let commit = CommitInfo {
+        header_offset,
+        data_start,
+        commit_header,
+    };
+    let frame = read_header_descriptor(&mut input, &commit, limits.validation)?;
+    let (descriptor, _) = EncryptionDescriptor::decode(&frame.encryption_descriptor)?;
+    if descriptor.is_header_encrypted() || descriptor.is_data_encrypted() {
+        return Err("input archive must be unencrypted".into());
+    }
+    input.seek(SeekFrom::Start(data_start))?;
+    let mut remaining_expanded = max_archive_bytes;
+    ValidatedCommit::read_body_with_expanded_budget(
+        &mut input,
+        commit.commit_header.clone(),
+        limits.validation,
+        None,
+        &mut remaining_expanded,
+    )?;
+    let transform = Transform::Encrypt {
+        password: Zeroizing::new(password.to_vec()),
+        algorithm,
+        scope,
+    };
+    let mut output = super::join::BoundedArchiveOutput {
+        cursor: io::Cursor::new(Vec::new()),
+        max_bytes: max_archive_bytes,
+    };
+    crate::ContainerHeader::new(0).write_to(&mut output)?;
+    output.write_all(&0u64.to_le_bytes())?;
+    let output_data_start = output.stream_position()?;
+    let (data_size, key) = transform_commit(
+        &mut input,
+        &mut output,
+        &commit,
+        commit.commit_header.commit_id,
+        &transform,
+        &PasswordSet::default(),
+        limits.validation,
+    )?;
+    let output_header = output_data_start
+        .checked_add(data_size)
+        .ok_or("header offset overflow")?;
+    output.write_all(&output_header.to_le_bytes())?;
+    output.seek(SeekFrom::Start(4))?;
+    output.write_all(&output_header.to_le_bytes())?;
+    validate_written_commit(
+        &mut output,
+        output_header,
+        data_size,
+        limits.validation,
+        key.as_deref(),
+    )?;
+    let bytes = output.cursor.into_inner();
+    super::list_archive_reader_with_selection_and_limits(
+        &mut io::Cursor::new(&bytes),
+        super::CommitSelection::default(),
+        &PasswordSet::new(Some(password.to_vec())),
+        limits,
+    )?;
+    Ok(bytes)
+}
+
 enum Transform {
     Encrypt {
         password: Zeroizing<Vec<u8>>,
@@ -49,6 +142,987 @@ enum Transform {
         scope: EncryptionScope,
     },
     Decrypt,
+}
+
+/// Encryption operation to apply to an inclusive range of commits.
+pub enum CommitEncryptionChange<'a> {
+    /// Encrypt every commit in the range, re-encrypting already encrypted commits.
+    Encrypt {
+        password: &'a [u8],
+        algorithm: ContentAead,
+        scope: EncryptionScope,
+    },
+    /// Re-encrypt only commits that are already encrypted.
+    Reencrypt {
+        password: &'a [u8],
+        algorithm: ContentAead,
+        scope: EncryptionScope,
+    },
+    /// Decrypt encrypted commits in the range.
+    Decrypt,
+}
+
+/// Rewrites an archive's encryption within bounded encoded and expanded sizes.
+///
+/// Every encrypted commit must be unlockable. Cross-commit references may not
+/// cross the boundary between transformed and unchanged commits.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches the bounded mutation APIs"
+)]
+pub fn change_commit_encryption_from_bytes_with_limits(
+    bytes: &[u8],
+    from_id: &str,
+    to_id: &str,
+    passwords: &PasswordSet,
+    change: CommitEncryptionChange<'_>,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+    password_work: super::PasswordWorkLimits,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if bytes.len() as u64 > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    let from_id = parse_commit_id(from_id)?;
+    let to_id = parse_commit_id(to_id)?;
+    let transform = match change {
+        CommitEncryptionChange::Encrypt {
+            password,
+            algorithm,
+            scope,
+        } if !password.is_empty() => Transform::Encrypt {
+            password: Zeroizing::new(password.to_vec()),
+            algorithm,
+            scope,
+        },
+        CommitEncryptionChange::Reencrypt {
+            password,
+            algorithm,
+            scope,
+        } if !password.is_empty() => Transform::Reencrypt {
+            password: Zeroizing::new(password.to_vec()),
+            algorithm,
+            scope,
+        },
+        CommitEncryptionChange::Decrypt => Transform::Decrypt,
+        _ => return Err("the new encryption password must not be empty".into()),
+    };
+    let mut input = io::Cursor::new(bytes);
+    super::validate_archive_password_work(
+        &mut input,
+        limits.validation,
+        limits.max_commits,
+        password_work,
+    )?;
+    input.set_position(0);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut input,
+        super::CommitSelection::default(),
+        passwords,
+        limits,
+    )?;
+    input.set_position(0);
+    let mut offset = read_first_header_offset_from_reader(&mut input)?;
+    let mut seen_offsets = HashSet::new();
+    let mut indices = HashMap::new();
+    let mut commits = Vec::new();
+    let mut headers = Vec::new();
+    let mut encrypted = Vec::new();
+    let mut remaining = max_archive_bytes;
+    let mut blocks = 0u64;
+    while offset != 0 {
+        if commits.len() >= limits.max_commits || !seen_offsets.insert(offset) {
+            return Err("archive commit limit exceeded or commit chain contains a cycle".into());
+        }
+        let (header, data_start, next) =
+            read_commit_at_offset_from_reader(&mut input, offset, limits.validation)?;
+        if data_start < crate::CONTAINER_HEADER_SIZE + HEADER_OFFSET_SIZE
+            || indices.insert(header.commit_id, commits.len()).is_some()
+        {
+            return Err("invalid commit layout or duplicate ID".into());
+        }
+        input.seek(SeekFrom::Start(offset))?;
+        let (validated, key) =
+            read_header_with_passwords_from_reader(&mut input, limits.validation, passwords)?;
+        let is_encrypted =
+            validated.encryption.is_header_encrypted() || validated.encryption.is_data_encrypted();
+        if is_encrypted && key.is_none() {
+            return Err("password required for encrypted commit".into());
+        }
+        let logical = validated.logical_header.ok_or("missing logical header")?;
+        input.seek(SeekFrom::Start(data_start))?;
+        let body = ValidatedCommit::read_body_with_expanded_budget(
+            &mut input,
+            header.clone(),
+            limits.validation,
+            key.as_deref(),
+            &mut remaining,
+        )?;
+        blocks = blocks
+            .checked_add(body.block_count)
+            .ok_or("block count overflow")?;
+        if blocks > limits.validation.max_blocks {
+            return Err("archive block limit exceeded".into());
+        }
+        commits.push(CommitInfo {
+            header_offset: offset,
+            data_start,
+            commit_header: header,
+        });
+        headers.push(logical);
+        encrypted.push(is_encrypted);
+        offset = next;
+    }
+    let first = *indices.get(&from_id).ok_or("first commit not found")?;
+    let last = *indices.get(&to_id).ok_or("last commit not found")?;
+    if first > last {
+        return Err("first commit appears after last commit".into());
+    }
+    let selected: Vec<bool> = encrypted
+        .iter()
+        .enumerate()
+        .map(|(index, is_encrypted)| {
+            index >= first
+                && index <= last
+                && (matches!(transform, Transform::Encrypt { .. }) || *is_encrypted)
+        })
+        .collect();
+    if !matches!(transform, Transform::Decrypt) {
+        let count = u64::try_from(selected.iter().filter(|selected| **selected).count())?;
+        if password_work.max_memory_kib < 65_536
+            || password_work.max_iterations < 3
+            || password_work.max_parallelism < 1
+            || count
+                .checked_mul(65_536 * 3)
+                .ok_or("password work overflow")?
+                > password_work.max_total_kib_iterations
+        {
+            return Err("new password work limit exceeded".into());
+        }
+    }
+    for (index, header) in headers.iter().enumerate() {
+        for change in &header.changes {
+            if let crate::TocChange::PutFile { entry, .. } = change
+                && let Some(source) = entry.source_commit
+            {
+                let source_index = *indices.get(&source).ok_or("missing source commit")?;
+                if selected[index] != selected[source_index] {
+                    return Err("cannot transform only one side of a cross-commit reference".into());
+                }
+            }
+        }
+    }
+    let mut output = super::join::BoundedArchiveOutput {
+        cursor: io::Cursor::new(Vec::new()),
+        max_bytes: max_archive_bytes,
+    };
+    crate::ContainerHeader::new(0).write_to(&mut output)?;
+    let mut previous = None;
+    let mut output_passwords = passwords.clone();
+    for (index, commit) in commits.iter().enumerate() {
+        let link = output.stream_position()?;
+        output.write_all(&0u64.to_le_bytes())?;
+        let data_start = output.stream_position()?;
+        let (data_size, key) = if selected[index] {
+            let result = transform_commit(
+                &mut input,
+                &mut output,
+                commit,
+                commit.commit_header.commit_id,
+                &transform,
+                passwords,
+                limits.validation,
+            )?;
+            if let Transform::Encrypt { password, .. } | Transform::Reencrypt { password, .. } =
+                &transform
+            {
+                output_passwords
+                    .insert_for_commit(commit.commit_header.commit_id, password.to_vec());
+            }
+            result
+        } else {
+            copy_file_region(
+                &mut input,
+                &mut output,
+                commit.data_start,
+                commit.commit_header.data_section_size,
+            )?;
+            copy_file_region(
+                &mut input,
+                &mut output,
+                commit.header_offset,
+                u64::from(commit.commit_header.header_frame_size),
+            )?;
+            (commit.commit_header.data_section_size, None)
+        };
+        let header_offset = data_start
+            .checked_add(data_size)
+            .ok_or("header offset overflow")?;
+        let end = output.stream_position()?;
+        output.seek(SeekFrom::Start(previous.unwrap_or(4)))?;
+        output.write_all(&header_offset.to_le_bytes())?;
+        output.seek(SeekFrom::Start(end))?;
+        previous = Some(link);
+        output.write_all(&header_offset.to_le_bytes())?;
+        if selected[index] {
+            validate_written_commit(
+                &mut output,
+                header_offset,
+                data_size,
+                limits.validation,
+                key.as_deref(),
+            )?;
+            output.seek(SeekFrom::End(0))?;
+        }
+    }
+    let position = output.stream_position()?;
+    output.seek(SeekFrom::Start(
+        previous.ok_or("archive contains no commits")?,
+    ))?;
+    output.write_all(&0u64.to_le_bytes())?;
+    output.seek(SeekFrom::Start(position))?;
+    let result = output.cursor.into_inner();
+    super::list_archive_reader_with_selection_and_limits(
+        &mut io::Cursor::new(&result),
+        super::CommitSelection::default(),
+        &output_passwords,
+        limits,
+    )?;
+    Ok(result)
+}
+
+/// Appends an encrypted single-commit overlay to a bounded archive snapshot.
+///
+/// Every encrypted historical commit must be unlockable. The overlay must be
+/// unencrypted and must not reference another commit. Expanded data across
+/// both inputs and the encoded output are each bounded by `max_archive_bytes`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches the bounded mutation APIs"
+)]
+pub fn append_encrypted_archive_from_bytes_with_limits(
+    base: &[u8],
+    overlay: &[u8],
+    passwords: &PasswordSet,
+    new_password: &[u8],
+    algorithm: ContentAead,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+    password_work: super::PasswordWorkLimits,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if base.len() as u64 > max_archive_bytes
+        || overlay.len() as u64 > max_archive_bytes
+        || new_password.is_empty()
+    {
+        return Err("invalid archive size or new password".into());
+    }
+    let mut input = io::Cursor::new(base);
+    super::validate_archive_password_work(
+        &mut input,
+        limits.validation,
+        limits.max_commits,
+        password_work,
+    )?;
+    input.set_position(0);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut input,
+        super::CommitSelection::default(),
+        passwords,
+        limits,
+    )?;
+    input.set_position(0);
+    let mut offset = read_first_header_offset_from_reader(&mut input)?;
+    let mut offsets = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut last_link = None;
+    let mut highest = 0u32;
+    let mut remaining = max_archive_bytes;
+    let mut blocks = 0u64;
+    while offset != 0 {
+        if offsets.len() >= limits.max_commits || !offsets.insert(offset) {
+            return Err("archive commit limit exceeded or commit chain contains a cycle".into());
+        }
+        let (header, data_start, next) =
+            read_commit_at_offset_from_reader(&mut input, offset, limits.validation)?;
+        if !ids.insert(header.commit_id) {
+            return Err("duplicate commit ID".into());
+        }
+        input.seek(SeekFrom::Start(offset))?;
+        let (validated, key) =
+            read_header_with_passwords_from_reader(&mut input, limits.validation, passwords)?;
+        if (validated.encryption.is_header_encrypted() || validated.encryption.is_data_encrypted())
+            && key.is_none()
+        {
+            return Err("password required for encrypted commit".into());
+        }
+        if validated.logical_header.is_none() {
+            return Err("missing logical header".into());
+        }
+        input.seek(SeekFrom::Start(data_start))?;
+        let body = ValidatedCommit::read_body_with_expanded_budget(
+            &mut input,
+            header.clone(),
+            limits.validation,
+            key.as_deref(),
+            &mut remaining,
+        )?;
+        blocks = blocks
+            .checked_add(body.block_count)
+            .ok_or("block count overflow")?;
+        if blocks > limits.validation.max_blocks {
+            return Err("archive block limit exceeded".into());
+        }
+        highest = highest.max(u32::from_le_bytes(header.commit_id));
+        last_link = Some(
+            data_start
+                .checked_sub(HEADER_OFFSET_SIZE)
+                .ok_or("invalid commit link")?,
+        );
+        offset = next;
+    }
+    if ids.is_empty() || ids.len() >= limits.max_commits {
+        return Err("invalid archive commit count".into());
+    }
+    let commit_id = highest
+        .checked_add(1)
+        .ok_or("commit ID counter exhausted")?
+        .to_le_bytes();
+    let mut overlay_reader = io::Cursor::new(overlay);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut overlay_reader,
+        super::CommitSelection::default(),
+        &PasswordSet::default(),
+        limits,
+    )?;
+    overlay_reader.set_position(0);
+    let header_offset = read_first_header_offset_from_reader(&mut overlay_reader)?;
+    let (header, data_start, next) =
+        read_commit_at_offset_from_reader(&mut overlay_reader, header_offset, limits.validation)?;
+    if next != 0 || data_start < crate::CONTAINER_HEADER_SIZE + HEADER_OFFSET_SIZE {
+        return Err("overlay must contain exactly one commit".into());
+    }
+    let commit = CommitInfo {
+        header_offset,
+        data_start,
+        commit_header: header,
+    };
+    let frame = read_header_descriptor(&mut overlay_reader, &commit, limits.validation)?;
+    let (descriptor, _) = EncryptionDescriptor::decode(&frame.encryption_descriptor)?;
+    if descriptor.is_header_encrypted() || descriptor.is_data_encrypted() {
+        return Err("overlay must be unencrypted".into());
+    }
+    let logical = crate::LogicalHeader::decode(
+        &frame.uncompressed(limits.validation.max_logical_header_size)?,
+    )?;
+    if logical.changes.iter().any(|change| matches!(change, crate::TocChange::PutFile { entry, .. } if entry.source_commit.is_some())) {
+        return Err("overlay contains cross-commit references".into());
+    }
+    overlay_reader.seek(SeekFrom::Start(data_start))?;
+    let body = ValidatedCommit::read_body_with_expanded_budget(
+        &mut overlay_reader,
+        commit.commit_header.clone(),
+        limits.validation,
+        None,
+        &mut remaining,
+    )?;
+    if blocks
+        .checked_add(body.block_count)
+        .ok_or("block count overflow")?
+        > limits.validation.max_blocks
+    {
+        return Err("archive block limit exceeded".into());
+    }
+    let mut output = super::join::BoundedArchiveOutput {
+        cursor: io::Cursor::new(base.to_vec()),
+        max_bytes: max_archive_bytes,
+    };
+    output.seek(SeekFrom::End(0))?;
+    output.write_all(&0u64.to_le_bytes())?;
+    let output_data_start = output.stream_position()?;
+    let transform = Transform::Encrypt {
+        password: Zeroizing::new(new_password.to_vec()),
+        algorithm,
+        scope: EncryptionScope::HeaderAndData,
+    };
+    let (data_size, key) = transform_commit(
+        &mut overlay_reader,
+        &mut output,
+        &commit,
+        commit_id,
+        &transform,
+        &PasswordSet::default(),
+        limits.validation,
+    )?;
+    let output_header = output_data_start
+        .checked_add(data_size)
+        .ok_or("header offset overflow")?;
+    output.write_all(&output_header.to_le_bytes())?;
+    output.seek(SeekFrom::Start(last_link.ok_or("archive has no commits")?))?;
+    output.write_all(&output_header.to_le_bytes())?;
+    validate_written_commit(
+        &mut output,
+        output_header,
+        data_size,
+        limits.validation,
+        key.as_deref(),
+    )?;
+    let bytes = output.cursor.into_inner();
+    let mut output_passwords = passwords.clone();
+    output_passwords.insert_for_commit(commit_id, new_password.to_vec());
+    super::list_archive_reader_with_selection_and_limits(
+        &mut io::Cursor::new(&bytes),
+        super::CommitSelection::default(),
+        &output_passwords,
+        limits,
+    )?;
+    Ok(bytes)
+}
+
+/// Appends a single unencrypted overlay commit to an unencrypted archive snapshot.
+///
+/// The overlay receives a fresh commit ID. Input and output limits apply to
+/// the complete encoded archives, and the resulting history must replay.
+pub fn append_archive_from_bytes_with_limits(
+    base: &[u8],
+    overlay: &[u8],
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if base.len() as u64 > max_archive_bytes || overlay.len() as u64 > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    let passwords = PasswordSet::default();
+    let mut base_reader = io::Cursor::new(base);
+    let mut overlay_reader = io::Cursor::new(overlay);
+    for reader in [&mut base_reader, &mut overlay_reader] {
+        super::list_archive_reader_with_selection_and_limits(
+            reader,
+            super::CommitSelection::default(),
+            &passwords,
+            limits,
+        )?;
+        reader.set_position(0);
+    }
+    let commits = collect_commits_from_reader(
+        &mut base_reader,
+        base.len() as u64,
+        limits.validation,
+        limits.max_commits,
+    )?;
+    let overlays = collect_commits_from_reader(
+        &mut overlay_reader,
+        overlay.len() as u64,
+        limits.validation,
+        1,
+    )?;
+    if commits.is_empty() || commits.len() >= limits.max_commits || overlays.len() != 1 {
+        return Err("invalid archive commit count".into());
+    }
+    let mut ids = HashSet::new();
+    for commit in &commits {
+        if !ids.insert(commit.commit_header.commit_id) {
+            return Err("base archive contains duplicate commit IDs".into());
+        }
+        base_reader.seek(SeekFrom::Start(commit.header_offset))?;
+        let frame =
+            HeaderFrame::read_from(&mut base_reader, limits.validation.max_frame_payload_size)?;
+        let (descriptor, _) = EncryptionDescriptor::decode(&frame.encryption_descriptor)?;
+        if descriptor.is_header_encrypted() || descriptor.is_data_encrypted() {
+            return Err("encrypted archives are unsupported".into());
+        }
+    }
+    let overlay_commit = &overlays[0];
+    overlay_reader.seek(SeekFrom::Start(overlay_commit.header_offset))?;
+    let frame = HeaderFrame::read_from(
+        &mut overlay_reader,
+        limits.validation.max_frame_payload_size,
+    )?;
+    let (descriptor, _) = EncryptionDescriptor::decode(&frame.encryption_descriptor)?;
+    if descriptor.is_header_encrypted() || descriptor.is_data_encrypted() {
+        return Err("encrypted archives are unsupported".into());
+    }
+    let mut remaining_expanded = max_archive_bytes;
+    let mut blocks = 0u64;
+    for (reader, history) in [
+        (&mut base_reader, &commits),
+        (&mut overlay_reader, &overlays),
+    ] {
+        for commit in history {
+            reader.seek(SeekFrom::Start(commit.data_start))?;
+            let body = ValidatedCommit::read_body_with_expanded_budget(
+                reader,
+                commit.commit_header.clone(),
+                limits.validation,
+                None,
+                &mut remaining_expanded,
+            )?;
+            blocks = blocks
+                .checked_add(body.block_count)
+                .ok_or("block count overflow")?;
+            if blocks > limits.validation.max_blocks {
+                return Err("archive block limit exceeded".into());
+            }
+        }
+    }
+    let logical = frame.uncompressed(limits.validation.max_logical_header_size)?;
+    let decoded = crate::LogicalHeader::decode(&logical)?;
+    if decoded.changes.iter().any(|change| matches!(change, crate::TocChange::PutFile { entry, .. } if entry.source_commit.is_some())) {
+        return Err("overlay contains cross-commit references".into());
+    }
+    let id = ids
+        .iter()
+        .map(|id| u32::from_le_bytes(*id))
+        .max()
+        .ok_or("archive has no commits")?
+        .checked_add(1)
+        .ok_or("commit ID counter exhausted")?
+        .to_le_bytes();
+    let make_header = |header| {
+        HeaderFrame::from_uncompressed(
+            header,
+            &logical,
+            frame.encryption_descriptor.clone(),
+            TRANSFORM_COMPRESSION_LEVEL,
+        )
+    };
+    let provisional = CommitHeader::new(
+        overlay_commit.commit_header.flags,
+        id,
+        overlay_commit.commit_header.data_section_size,
+        0,
+    )?;
+    let size = u32::try_from(make_header(provisional.clone())?.encoded_size()?)?;
+    let new_header = make_header(CommitHeader::new(
+        provisional.flags,
+        id,
+        provisional.data_section_size,
+        size,
+    )?)?;
+    let output_size = (base.len() as u64)
+        .checked_add(2 * HEADER_OFFSET_SIZE)
+        .and_then(|size| size.checked_add(overlay_commit.commit_header.data_section_size))
+        .and_then(|total| total.checked_add(u64::from(size)))
+        .ok_or("archive size overflow")?;
+    if output_size > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    let mut output = io::Cursor::new(base.to_vec());
+    output.seek(SeekFrom::End(0))?;
+    output.write_all(&0u64.to_le_bytes())?;
+    copy_file_region(
+        &mut overlay_reader,
+        &mut output,
+        overlay_commit.data_start,
+        overlay_commit.commit_header.data_section_size,
+    )?;
+    let header_offset = output.position();
+    new_header.write_to(&mut output)?;
+    output.write_all(&header_offset.to_le_bytes())?;
+    output.seek(SeekFrom::Start(
+        commits
+            .last()
+            .ok_or("archive has no commits")?
+            .data_start
+            .checked_sub(HEADER_OFFSET_SIZE)
+            .ok_or("invalid commit link")?,
+    ))?;
+    output.write_all(&header_offset.to_le_bytes())?;
+    output.set_position(0);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut output,
+        super::CommitSelection::default(),
+        &passwords,
+        limits,
+    )?;
+    Ok(output.into_inner())
+}
+
+/// Removes commits from a bounded, unencrypted archive snapshot.
+///
+/// At least one commit must remain. Retained commits must not reference removed
+/// commits, and their changes must replay successfully in their original order.
+pub fn remove_archive_commits_from_bytes_with_limits(
+    bytes: &[u8],
+    commit_ids: &[String],
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    remove_archive_commits_from_bytes_with_passwords_and_limits(
+        bytes,
+        commit_ids,
+        &PasswordSet::default(),
+        limits,
+        max_archive_bytes,
+        super::PasswordWorkLimits {
+            max_memory_kib: 0,
+            max_iterations: 0,
+            max_parallelism: 0,
+            max_total_kib_iterations: 0,
+        },
+    )
+}
+
+/// Removes commits from a bounded archive while retaining encrypted commits unchanged.
+///
+/// All encrypted commits require passwords. Password-work limits apply per
+/// archive traversal; validating and rewriting can require multiple traversals.
+pub fn remove_archive_commits_from_bytes_with_passwords_and_limits(
+    bytes: &[u8],
+    commit_ids: &[String],
+    passwords: &PasswordSet,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+    password_work: super::PasswordWorkLimits,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if bytes.len() as u64 > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    if commit_ids.is_empty() {
+        return Err("at least one commit ID is required".into());
+    }
+    let mut selected = HashSet::new();
+    for id in commit_ids {
+        if !selected.insert(parse_commit_id(id)?) {
+            return Err(format!("duplicate commit ID: {id}").into());
+        }
+    }
+    let mut input = io::Cursor::new(bytes);
+    super::validate_archive_password_work(
+        &mut input,
+        limits.validation,
+        limits.max_commits,
+        password_work,
+    )?;
+    input.set_position(0);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut input,
+        super::CommitSelection::default(),
+        passwords,
+        limits,
+    )?;
+    input.set_position(0);
+    let commits = collect_commits_from_reader(
+        &mut input,
+        bytes.len() as u64,
+        limits.validation,
+        limits.max_commits,
+    )?;
+    for id in &selected {
+        if commits
+            .iter()
+            .filter(|commit| commit.commit_header.commit_id == *id)
+            .count()
+            != 1
+        {
+            return Err("commit ID must identify exactly one archive commit".into());
+        }
+    }
+    if selected.len() == commits.len() {
+        return Err("at least one commit must remain".into());
+    }
+    let mut retained_toc = crate::Toc::default();
+    let mut remaining_expanded = max_archive_bytes;
+    for commit in &commits {
+        input.seek(SeekFrom::Start(commit.header_offset))?;
+        let (header, key) =
+            read_header_with_passwords_from_reader(&mut input, limits.validation, passwords)?;
+        if (header.encryption.is_header_encrypted() || header.encryption.is_data_encrypted())
+            && key.is_none()
+        {
+            return Err("password required for encrypted commit".into());
+        }
+        if !selected.contains(&commit.commit_header.commit_id) {
+            let header = header.logical_header.ok_or("missing logical header")?;
+            input.seek(SeekFrom::Start(commit.data_start))?;
+            let validated = ValidatedCommit::read_body_with_expanded_budget(
+                &mut input,
+                commit.commit_header.clone(),
+                limits.validation,
+                key.as_deref(),
+                &mut remaining_expanded,
+            )?;
+            crate::Toc::check_available_blocks(&header.changes, &validated.block_indices)?;
+            retained_toc.apply_archive_commit(commit.commit_header.commit_id, &header.changes)?;
+            for change in header.changes {
+                if let crate::TocChange::PutFile { entry, .. } = change
+                    && entry
+                        .source_commit
+                        .is_some_and(|source| selected.contains(&source))
+                {
+                    return Err("retained commit references a removed commit".into());
+                }
+            }
+        }
+    }
+    let mut output = io::Cursor::new(Vec::new());
+    crate::ContainerHeader::new(0).write_to(&mut output)?;
+    let mut previous_next = None;
+    for commit in &commits {
+        if selected.contains(&commit.commit_header.commit_id) {
+            continue;
+        }
+        let next_position = output.position();
+        output.write_all(&0u64.to_le_bytes())?;
+        copy_file_region(
+            &mut input,
+            &mut output,
+            commit.data_start,
+            commit.commit_header.data_section_size,
+        )?;
+        let header_offset = output.position();
+        copy_file_region(
+            &mut input,
+            &mut output,
+            commit.header_offset,
+            u64::from(commit.commit_header.header_frame_size),
+        )?;
+        let end = output.position();
+        output.seek(SeekFrom::Start(previous_next.unwrap_or(4)))?;
+        output.write_all(&header_offset.to_le_bytes())?;
+        output.set_position(end);
+        output.write_all(&header_offset.to_le_bytes())?;
+        previous_next = Some(next_position);
+    }
+    if output.position() > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    output.set_position(0);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut output,
+        super::CommitSelection::default(),
+        passwords,
+        limits,
+    )?;
+    Ok(output.into_inner())
+}
+
+/// Rewrites one unencrypted commit's details in a bounded archive snapshot.
+///
+/// Commit IDs and data blocks are retained. Encrypted archives and outputs
+/// exceeding `max_archive_bytes` are rejected.
+pub fn update_commit_details_from_bytes_with_limits(
+    bytes: &[u8],
+    commit_id: &str,
+    update: super::CommitDetailsUpdate<'_>,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    update_commit_details_from_bytes_with_passwords_and_limits(
+        bytes,
+        commit_id,
+        update,
+        &PasswordSet::default(),
+        limits,
+        max_archive_bytes,
+        super::PasswordWorkLimits {
+            max_memory_kib: 0,
+            max_iterations: 0,
+            max_parallelism: 0,
+            max_total_kib_iterations: 0,
+        },
+    )
+}
+
+/// Rewrites commit details in a bounded archive, preserving encrypted history.
+///
+/// All encrypted commits require passwords. The password-work limits apply per
+/// archive traversal; validating and rewriting can require multiple traversals.
+pub fn update_commit_details_from_bytes_with_passwords_and_limits(
+    bytes: &[u8],
+    commit_id: &str,
+    update: super::CommitDetailsUpdate<'_>,
+    passwords: &PasswordSet,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+    password_work: super::PasswordWorkLimits,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if bytes.len() as u64 > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    if matches!(update.name, super::CommitField::Unchanged)
+        && matches!(update.description, super::CommitField::Unchanged)
+    {
+        return Err("nothing to change".into());
+    }
+    super::commit_details::apply_update(&mut HashMap::new(), update)?;
+    let requested = parse_commit_id(commit_id)?;
+    let mut input = io::Cursor::new(bytes);
+    super::validate_archive_password_work(
+        &mut input,
+        limits.validation,
+        limits.max_commits,
+        password_work,
+    )?;
+    input.set_position(0);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut input,
+        super::CommitSelection::default(),
+        passwords,
+        limits,
+    )?;
+    input.set_position(0);
+    let commits = collect_commits_from_reader(
+        &mut input,
+        bytes.len() as u64,
+        limits.validation,
+        limits.max_commits,
+    )?;
+    let matches: Vec<_> = commits
+        .iter()
+        .filter(|commit| commit.commit_header.commit_id == requested)
+        .collect();
+    if matches.len() != 1 {
+        return Err("commit ID must identify exactly one archive commit".into());
+    }
+    let target = matches[0];
+    let mut old_header = None;
+    for commit in &commits {
+        input.seek(SeekFrom::Start(commit.header_offset))?;
+        let frame = HeaderFrame::read_from(&mut input, limits.validation.max_frame_payload_size)?;
+        let (descriptor, _) = EncryptionDescriptor::decode(&frame.encryption_descriptor)?;
+        if (descriptor.is_header_encrypted() || descriptor.is_data_encrypted())
+            && passwords
+                .password_for(&commit.commit_header.commit_id)
+                .is_none()
+        {
+            return Err("password required for encrypted commit".into());
+        }
+        if commit.commit_header.commit_id == requested {
+            old_header = Some(frame);
+        }
+    }
+    let old_header = old_header.ok_or("commit not found")?;
+    let (mut descriptor, extensions) =
+        EncryptionDescriptor::decode(&old_header.encryption_descriptor)?;
+    let key = if descriptor.is_header_encrypted() || descriptor.is_data_encrypted() {
+        Some(unwrap_commit_key(
+            passwords
+                .password_for(&requested)
+                .ok_or("password required for encrypted commit")?,
+            &descriptor,
+        )?)
+    } else {
+        None
+    };
+    input.seek(SeekFrom::Start(target.data_start))?;
+    let mut remaining_expanded = max_archive_bytes;
+    ValidatedCommit::read_body_with_expanded_budget(
+        &mut input,
+        target.commit_header.clone(),
+        limits.validation,
+        key.as_deref(),
+        &mut remaining_expanded,
+    )?;
+    let header_bytes = Zeroizing::new(if descriptor.is_header_encrypted() {
+        old_header.uncompressed_encrypted(
+            key.as_deref().ok_or("missing encryption key")?,
+            limits.validation.max_logical_header_size,
+        )?
+    } else {
+        old_header.uncompressed(limits.validation.max_logical_header_size)?
+    });
+    let mut logical = crate::LogicalHeader::decode(&header_bytes)?;
+    super::commit_details::apply_update(&mut logical.metadata, update)?;
+    let logical = Zeroizing::new(logical.encode()?);
+    if descriptor.is_header_encrypted() {
+        match &mut descriptor {
+            EncryptionDescriptor::Symmetric { nonce, .. }
+            | EncryptionDescriptor::Password { nonce, .. }
+            | EncryptionDescriptor::Recipients { nonce, .. }
+            | EncryptionDescriptor::PasswordAndRecipients { nonce, .. } => {
+                *nonce = crate::generate_nonce()?
+            }
+            EncryptionDescriptor::Unencrypted => return Err("missing encryption descriptor".into()),
+        }
+    }
+    let descriptor_bytes = descriptor.encode_with_extensions(&extensions)?;
+    let provisional = CommitHeader::new(
+        target.commit_header.flags,
+        requested,
+        target.commit_header.data_section_size,
+        0,
+    )?;
+    let make_header = |commit_header| -> Result<HeaderFrame, Box<dyn std::error::Error>> {
+        if descriptor.is_header_encrypted() {
+            Ok(HeaderFrame::from_uncompressed_encrypted(
+                commit_header,
+                &logical,
+                descriptor_bytes.clone(),
+                TRANSFORM_COMPRESSION_LEVEL,
+                key.as_deref().ok_or("missing encryption key")?,
+            )?)
+        } else {
+            Ok(HeaderFrame::from_uncompressed(
+                commit_header,
+                &logical,
+                descriptor_bytes.clone(),
+                TRANSFORM_COMPRESSION_LEVEL,
+            )?)
+        }
+    };
+    let size = u32::try_from(make_header(provisional.clone())?.encoded_size()?)?;
+    let new_header = make_header(CommitHeader::new(
+        provisional.flags,
+        requested,
+        provisional.data_section_size,
+        size,
+    )?)?;
+    let output_size = commits
+        .iter()
+        .try_fold(crate::CONTAINER_HEADER_SIZE, |total, commit| {
+            total
+                .checked_add(2 * HEADER_OFFSET_SIZE)
+                .and_then(|total| total.checked_add(commit.commit_header.data_section_size))
+                .and_then(|total| {
+                    total.checked_add(u64::from(if commit.commit_header.commit_id == requested {
+                        size
+                    } else {
+                        commit.commit_header.header_frame_size
+                    }))
+                })
+        })
+        .ok_or("archive size overflow")?;
+    if output_size > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    let mut output = io::Cursor::new(Vec::new());
+    crate::ContainerHeader::new(0).write_to(&mut output)?;
+    let mut previous_next = None;
+    for commit in &commits {
+        let next_position = output.position();
+        output.write_all(&0u64.to_le_bytes())?;
+        copy_file_region(
+            &mut input,
+            &mut output,
+            commit.data_start,
+            commit.commit_header.data_section_size,
+        )?;
+        let header_offset = output.position();
+        if commit.commit_header.commit_id == requested {
+            new_header.write_to(&mut output)?;
+        } else {
+            copy_file_region(
+                &mut input,
+                &mut output,
+                commit.header_offset,
+                u64::from(commit.commit_header.header_frame_size),
+            )?;
+        }
+        let end = output.position();
+        output.seek(SeekFrom::Start(previous_next.unwrap_or(4)))?;
+        output.write_all(&header_offset.to_le_bytes())?;
+        output.set_position(end);
+        output.write_all(&header_offset.to_le_bytes())?;
+        previous_next = Some(next_position);
+    }
+    output.set_position(0);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut output,
+        super::CommitSelection::default(),
+        passwords,
+        limits,
+    )?;
+    Ok(output.into_inner())
 }
 
 /// Atomically rewrites a selected commit's name and/or description.
@@ -479,6 +1553,7 @@ fn transform_archive_commits(
                 &mut input,
                 &mut staged,
                 commit,
+                commit.commit_header.commit_id,
                 &transform,
                 passwords,
                 limits,
@@ -560,18 +1635,27 @@ fn collect_commits(
     limits: CommitValidationLimits,
 ) -> Result<Vec<CommitInfo>, Box<dyn std::error::Error>> {
     let file_len = input.metadata()?.len();
-    let mut header_offset = read_first_header_offset(input)?;
+    collect_commits_from_reader(input, file_len, limits, usize::MAX)
+}
+
+fn collect_commits_from_reader(
+    input: &mut (impl Read + Seek),
+    file_len: u64,
+    limits: CommitValidationLimits,
+    max_commits: usize,
+) -> Result<Vec<CommitInfo>, Box<dyn std::error::Error>> {
+    let mut header_offset = read_first_header_offset_from_reader(input)?;
     if header_offset == 0 {
         return Err("archive contains no commits".into());
     }
     let mut commits = Vec::new();
     let mut seen_offsets = HashSet::new();
     while header_offset != 0 {
-        if !seen_offsets.insert(header_offset) {
-            return Err("archive commit chain contains a cycle".into());
+        if commits.len() >= max_commits || !seen_offsets.insert(header_offset) {
+            return Err("archive commit limit exceeded or commit chain contains a cycle".into());
         }
         let (commit_header, data_start, next_header_offset) =
-            read_commit_at_offset(input, header_offset, limits)?;
+            read_commit_at_offset_from_reader(input, header_offset, limits)?;
         if data_start < crate::CONTAINER_HEADER_SIZE + HEADER_OFFSET_SIZE {
             return Err("commit data begins before the archive data region".into());
         }
@@ -594,7 +1678,7 @@ fn collect_commits(
 }
 
 fn read_header_descriptor(
-    input: &mut File,
+    input: &mut (impl Read + Seek),
     commit: &CommitInfo,
     limits: CommitValidationLimits,
 ) -> Result<HeaderFrame, Box<dyn std::error::Error>> {
@@ -616,9 +1700,10 @@ fn commit_is_encrypted(
 }
 
 fn transform_commit(
-    input: &mut File,
-    output: &mut File,
+    input: &mut (impl Read + Seek),
+    output: &mut (impl Write + Seek),
     commit: &CommitInfo,
+    output_commit_id: [u8; 4],
     transform: &Transform,
     passwords: &PasswordSet,
     limits: CommitValidationLimits,
@@ -685,12 +1770,7 @@ fn transform_commit(
         Transform::Decrypt => (EncryptionDescriptor::Unencrypted, None),
     };
     let descriptor_bytes = new_descriptor.encode_with_extensions(&extensions)?;
-    let provisional_header = CommitHeader::new(
-        commit.commit_header.flags,
-        commit.commit_header.commit_id,
-        0,
-        0,
-    )?;
+    let provisional_header = CommitHeader::new(commit.commit_header.flags, output_commit_id, 0, 0)?;
     input.seek(SeekFrom::Start(commit.data_start))?;
     let mut limited_data = input.take(commit.commit_header.data_section_size);
     while limited_data.limit() > 0 {
@@ -763,7 +1843,7 @@ fn transform_commit(
         .ok_or("output data size underflow")?;
     let commit_header_without_size = CommitHeader::new(
         commit.commit_header.flags,
-        commit.commit_header.commit_id,
+        output_commit_id,
         output_data_size,
         0,
     )?;
@@ -841,7 +1921,7 @@ fn unwrap_commit_key(
 }
 
 fn validate_written_commit(
-    staged: &mut File,
+    staged: &mut (impl Read + Seek),
     header_offset: u64,
     data_size: u64,
     limits: CommitValidationLimits,
@@ -889,8 +1969,8 @@ pub(super) fn validate_staged_archive(
 }
 
 pub(super) fn copy_file_region(
-    input: &mut File,
-    output: &mut File,
+    input: &mut (impl Read + Seek),
+    output: &mut impl Write,
     offset: u64,
     size: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {

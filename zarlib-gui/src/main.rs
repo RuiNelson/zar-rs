@@ -223,6 +223,7 @@ fn parse_context_args(
         "convert-to-zar" => ui::ContextAction::ConvertToZar,
         "add" => ui::ContextAction::Add,
         "create-named" => ui::ContextAction::CreateNamed,
+        "compress-to-zar" => ui::ContextAction::CompressToZar,
         "open" => ui::ContextAction::Open,
         "extract-here" => ui::ContextAction::ExtractHere,
         "extract-to" => ui::ContextAction::ExtractTo,
@@ -314,6 +315,24 @@ mod tests {
             Some((
                 ui::ContextAction::ConvertToZar,
                 vec![PathBuf::from("/tmp/first archive.zip")]
+            ))
+        );
+
+        assert_eq!(
+            parse_context_args(os_args(&[
+                "--context",
+                "compress-to-zar",
+                "--",
+                "/tmp/first file",
+                "/tmp/second folder",
+            ]))
+            .unwrap(),
+            Some((
+                ui::ContextAction::CompressToZar,
+                vec![
+                    PathBuf::from("/tmp/first file"),
+                    PathBuf::from("/tmp/second folder")
+                ]
             ))
         );
     }

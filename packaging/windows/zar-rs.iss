@@ -81,7 +81,7 @@ Source: "..\..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\zarlib-cli\README.md"; DestDir: "{app}"; DestName: "zarc-README.md"; Flags: ignoreversion
 Source: "..\..\zarlib-gui\README.md"; DestDir: "{app}"; DestName: "zarg-README.md"; Flags: ignoreversion
-Source: "..\..\zcopy\README.md"; DestDir: "{app}"; DestName: "zcopy-README.md"; Flags: ignoreversion
+Source: "..\..\apps\zcopy\README.md"; DestDir: "{app}"; DestName: "zcopy-README.md"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\ZAR Archive Manager"; Filename: "{app}\zarg.exe"; IconFilename: "{app}\zarg-icon.ico"

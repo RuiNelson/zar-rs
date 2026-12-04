@@ -1,0 +1,23 @@
+[package]
+name = "zarserver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+cap-fs-ext = "4"
+cap-std = "4"
+clap.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zarlib = { path = "../../zarlib" }
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+rcgen = "0.14"
+tempfile = "3"

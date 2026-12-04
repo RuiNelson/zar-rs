@@ -48,5 +48,5 @@ modules:
           - testdata
           - testresults
           - dist
-          - jzarlib-ffm/target
-          - jzarlib-jni/target
+          - bindings/jzarlib-ffm/target
+          - bindings/jzarlib-jni/target

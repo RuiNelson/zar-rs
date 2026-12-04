@@ -55,17 +55,17 @@ class VersionUpdateTests(unittest.TestCase):
                 self.assertEqual({**old, "version": "3.2.1"}, new)
             else:
                 self.assertEqual(old, new)
-        python = tomllib.loads((self.root / "pyzarlib/pyproject.toml").read_text())
+        python = tomllib.loads((self.root / "bindings/pyzarlib/pyproject.toml").read_text())
         self.assertEqual(python["project"]["version"], "3.2.1")
         for flavor in ("ffm", "jni"):
-            project = ET.parse(self.root / f"jzarlib-{flavor}/pom.xml").getroot()
+            project = ET.parse(self.root / f"bindings/jzarlib-{flavor}/pom.xml").getroot()
             self.assertEqual(
                 project.find("{http://maven.apache.org/POM/4.0.0}version").text, "3.2.1"
             )
-        dotnet = ET.parse(self.root / "csharpzarlib/ZarLib/ZarLib.csproj")
+        dotnet = ET.parse(self.root / "bindings/csharpzarlib/ZarLib/ZarLib.csproj")
         self.assertEqual(dotnet.find("./PropertyGroup/Version").text, "3.2.1")
         for filename in ("package.json", "package-lock.json"):
-            path = self.root / "wasizarlib/nodejs" / filename
+            path = self.root / "bindings/wasizarlib/nodejs" / filename
             old = json.loads(before[path])
             new = json.loads(path.read_bytes())
             self.assertEqual(new["version"], "3.2.1")
@@ -189,7 +189,7 @@ class VersionUpdateTests(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
     def test_malformed_manifest_aborts_before_writing_other_files(self):
-        path = self.root / "wasizarlib/nodejs/package.json"
+        path = self.root / "bindings/wasizarlib/nodejs/package.json"
         path.write_text("{", encoding="utf-8")
         before = self.snapshot()
         result, error = self.run_update("3.2.1")

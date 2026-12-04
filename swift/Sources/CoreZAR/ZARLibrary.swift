@@ -5,7 +5,7 @@ import CZarLib
 /// Most code should use ``ZARArchive``, which turns every operation into a
 /// typed method with Swift options and results. Reach for `ZARLibrary` only
 /// when you need a request field that has no typed counterpart yet: it accepts
-/// any request documented in the czarlib guide (`czarlib/README.md` in the
+/// any request documented in the czarlib guide (`bindings/czarlib/README.md` in the
 /// repository), and gives you back the raw JSON response.
 ///
 /// ```swift

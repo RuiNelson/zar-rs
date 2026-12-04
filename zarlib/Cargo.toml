@@ -42,6 +42,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 [dev-dependencies]
 clap.workspace = true
 indicatif.workspace = true
+rcgen = "0.14"
 rars = { version = "0.13.0", default-features = false, features = [
     "write",
     "encryption",
@@ -54,6 +55,8 @@ sevenz-rust2 = { version = "0.27", default-features = false, features = [
 crossbeam-channel = "0.5"
 memmap2 = "0.9"
 rayon.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
 scandir = "4.0"
 
 [target.'cfg(windows)'.dependencies]

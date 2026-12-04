@@ -17,7 +17,7 @@ class RunnerTests(unittest.TestCase):
         packages = {
             "zarlib-cli": "zarc",
             "zarlib-gui": "zarg",
-            "zcopy": "zcopy",
+            "apps/zcopy": "zcopy",
             "zarmcp": "zarmcp",
             "zarmount": "zarmount",
         }
@@ -271,7 +271,7 @@ class RunnerTests(unittest.TestCase):
                             ["go", "test", "./..."],
                         ],
                     )
-                    self.assertEqual(command.call_args.kwargs["cwd"], Path("/repo/gozarlib"))
+                    self.assertEqual(command.call_args.kwargs["cwd"], Path("/repo/bindings/gozarlib"))
                     self.assertEqual(
                         command.call_args.kwargs["env"][variable],
                         str(Path("/repo/target/debug")) + (run_ci.os.pathsep + existing if existing else ""),
@@ -289,14 +289,14 @@ class RunnerTests(unittest.TestCase):
                 [
                     "dotnet",
                     "restore",
-                    "csharpzarlib/ZarLib.Tests/ZarLib.Tests.csproj",
+                    "bindings/csharpzarlib/ZarLib.Tests/ZarLib.Tests.csproj",
                     "--source",
                     "https://api.nuget.org/v3/index.json",
                 ],
                 [
                     "dotnet",
                     "test",
-                    "csharpzarlib/ZarLib.Tests/ZarLib.Tests.csproj",
+                    "bindings/csharpzarlib/ZarLib.Tests/ZarLib.Tests.csproj",
                     "--configuration",
                     "Release",
                     "--no-restore",
@@ -452,7 +452,7 @@ class RunnerTests(unittest.TestCase):
                     "warnings",
                 ],
                 ["cargo", "test", "--workspace"],
-                ["cargo", "test", "--locked", "-p", "zcopy"],
+                ["cargo", "test", "--locked", "-p", "zarlib-zcopy"],
             ],
         )
         c_tests.assert_called_once_with("Windows")
@@ -718,11 +718,11 @@ class RunnerTests(unittest.TestCase):
     def test_wasi_archive_contains_legacy_and_streaming_components(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            node = root / "wasizarlib/nodejs"
+            node = root / "bindings/wasizarlib/nodejs"
             (node / "node_modules").mkdir(parents=True)
             (node / "legacy-smoke.mjs").write_text("", encoding="utf-8")
             for name in ("README.md", "wit/world.wit", "wit/legacy/world.wit"):
-                path = root / "wasizarlib" / name
+                path = root / "bindings/wasizarlib" / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(name, encoding="utf-8")
             component = root / "target/wasm32-wasip2/release/wasizarlib.wasm"
@@ -770,7 +770,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_x86_wheel_build_uses_baseline_compiler_flags(self):
         def build_wheel(args, **kwargs):
-            self.assertEqual(kwargs["cwd"], run_ci.ROOT / "pyzarlib")
+            self.assertEqual(kwargs["cwd"], run_ci.ROOT / "bindings/pyzarlib")
             (Path(args[4]) / "test.whl").touch()
 
         with (
@@ -790,7 +790,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_wheel_flags_do_not_apply_unix_x86_options_to_other_targets(self):
         def build_wheel(args, **kwargs):
-            self.assertEqual(kwargs["cwd"], run_ci.ROOT / "pyzarlib")
+            self.assertEqual(kwargs["cwd"], run_ci.ROOT / "bindings/pyzarlib")
             (Path(args[4]) / "test.whl").touch()
 
         for system, arch, rustflags in (

@@ -7,8 +7,8 @@ use super::filters::FilterSet;
 use super::pipeline::{TreeEntryKind, filter_tree_entries, scan_tree};
 use crate::{
     ArchivePath, BlockFrame, CommitHeader, CommitValidationLimits, ContentAead, DEK_SIZE,
-    DeviceKind, EntryMetadata, FileEntry, HEADER_OFFSET_SIZE, Toc, TocChange, TocEntry,
-    ValidatedHeader,
+    DeviceKind, EncryptionDescriptor, EntryMetadata, FileEntry, HEADER_OFFSET_SIZE, HeaderFrame,
+    Toc, TocChange, TocEntry, ValidatedHeader,
 };
 #[cfg(not(target_os = "wasi"))]
 use rayon::prelude::*;
@@ -545,7 +545,7 @@ pub fn extract_archive_to_memory_with_selection(
         None,
         None,
         Some(headers),
-        false,
+        ExtractionWork::default(),
     )?;
     let toc = filters.filter_toc(&toc)?;
     let mut archive_file = File::open(archive)?;
@@ -577,8 +577,88 @@ pub fn extract_archive_to_memory_with_selection(
     Ok(files)
 }
 
+/// Extracts selected regular files from an unchanged reader within a total size limit.
+///
+/// The caller must keep the archive unchanged for the duration of this call.
+/// Selected encrypted headers and all referenced encrypted data must be unlocked.
+pub fn extract_archive_reader_to_memory_with_limits(
+    reader: &mut (impl Read + Seek),
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+    filters: &FilterSet,
+    limits: ArchiveListingLimits,
+    max_total_size: u64,
+) -> Result<HashMap<String, Vec<u8>>, Box<dyn std::error::Error>> {
+    let headers = load_selected_extraction_headers_with_limits(
+        reader,
+        selection,
+        passwords,
+        None,
+        Some(limits),
+    )?;
+    if headers
+        .commits
+        .iter()
+        .any(|commit| commit.selected && commit.validated.logical_header.is_none())
+    {
+        return Err("password required to read selected commit headers".into());
+    }
+    let filtered = filters.filter_toc(&headers.toc)?;
+    let mut total_size = 0_u64;
+    for (_, entry) in filtered.iter() {
+        if let TocEntry::File(file) = entry {
+            total_size = total_size
+                .checked_add(file.size)
+                .ok_or("selected file size overflow")?;
+            if total_size > max_total_size {
+                return Err("selected file size limit exceeded".into());
+            }
+        }
+    }
+    let (_, sources, _) = load_extraction_state_from_reader(
+        reader,
+        selection.to,
+        passwords,
+        None,
+        Some(filters),
+        Some(headers),
+        ExtractionWork {
+            skip_unselected_frame_validation: false,
+            bounded_work: Some((limits.validation, max_total_size.saturating_mul(8))),
+        },
+    )?;
+    let mut files = HashMap::new();
+    let mut read_budget = max_total_size.saturating_mul(8);
+    let mut cache = None;
+    for (path, entry) in filtered.iter() {
+        let TocEntry::File(file) = entry else {
+            continue;
+        };
+        let source = sources.get(path).ok_or("missing extraction source")?;
+        if !matches!(source.kind, ExtractedKind::File) || source.entry != *file {
+            return Err("extraction source mismatch".into());
+        }
+        for block in &source.blocks {
+            read_budget = read_budget
+                .checked_sub(block.uncompressed_size as u64)
+                .ok_or("archive decoded file work limit exceeded")?;
+        }
+        let contents = read_file_range_from_state(
+            reader,
+            path.as_str(),
+            file,
+            source,
+            0,
+            None,
+            Some(&mut cache),
+        )?;
+        files.insert(path.as_str().to_owned(), contents);
+    }
+    Ok(files)
+}
+
 fn read_file_range_from_state(
-    archive_file: &mut File,
+    archive_file: &mut (impl Read + Seek),
     path: &str,
     file_entry: &FileEntry,
     source: &ExtractedSource,
@@ -804,7 +884,10 @@ pub fn extract_single_file_to_writer(
         None,
         Some(&wanted),
         Some(headers),
-        true,
+        ExtractionWork {
+            skip_unselected_frame_validation: true,
+            bounded_work: None,
+        },
     )?;
     let Some(TocEntry::File(entry)) = toc.get(&archive_path) else {
         return Err(format!("{path} is not a file in the archive").into());
@@ -2056,7 +2139,7 @@ fn entry_block_range(
 }
 
 fn decode_extraction_block(
-    archive_file: &mut File,
+    archive_file: &mut (impl Read + Seek),
     block: &ExtractedBlock,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
     decode_extraction_block_with_validation(archive_file, block, true)
@@ -2111,6 +2194,7 @@ fn validate_extraction_block_batch(
     algorithm: Option<ContentAead>,
     dek: Option<&Zeroizing<[u8; DEK_SIZE]>>,
     limits: CommitValidationLimits,
+    budget: Option<&mut u64>,
     #[cfg(not(target_os = "wasi"))] pool: Option<&rayon::ThreadPool>,
 ) -> Result<HashMap<u32, ExtractedBlock>, Box<dyn std::error::Error>> {
     #[cfg(target_os = "wasi")]
@@ -2143,15 +2227,23 @@ fn validate_extraction_block_batch(
             .collect::<Result<HashMap<_, _>, ExtractionFailure>>()
     };
     #[cfg(not(target_os = "wasi"))]
-    return match pool {
+    let result = match pool {
         Some(pool) => pool.install(validated),
         None => validated(),
     }
-    .map_err(|error| Box::new(error) as Box<dyn std::error::Error>);
+    .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
     #[cfg(target_os = "wasi")]
-    validated
+    let result = validated
         .collect::<Result<HashMap<_, _>, ExtractionFailure>>()
-        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
+    if let Some(budget) = budget {
+        for block in result.values() {
+            *budget = budget
+                .checked_sub(block.uncompressed_size as u64)
+                .ok_or("archive decoded block work limit exceeded")?;
+        }
+    }
+    Ok(result)
 }
 
 fn validate_encoded_extraction_frame(
@@ -2335,7 +2427,419 @@ pub fn list_archive_with_selection(
     passwords: &PasswordSet,
 ) -> Result<Toc, Box<dyn std::error::Error>> {
     let mut file = File::open(archive)?;
-    Ok(load_selected_extraction_headers(&mut file, selection, passwords, None)?.toc)
+    list_archive_reader_with_selection(&mut file, selection, passwords)
+}
+
+/// Builds a selected table of contents from an already-open archive reader.
+///
+/// The caller must keep the archive unchanged for the duration of this call.
+pub fn list_archive_reader_with_selection(
+    reader: &mut (impl Read + Seek),
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+) -> Result<Toc, Box<dyn std::error::Error>> {
+    let headers = load_selected_extraction_headers(reader, selection, passwords, None)?;
+    if headers
+        .commits
+        .iter()
+        .any(|commit| commit.selected && commit.validated.logical_header.is_none())
+    {
+        return Err("password required to list selected commit headers".into());
+    }
+    Ok(headers.toc)
+}
+
+/// Resource limits for listing an archive from an untrusted source.
+#[derive(Debug, Clone, Copy)]
+pub struct ArchiveListingLimits {
+    pub validation: CommitValidationLimits,
+    pub max_commits: usize,
+    pub max_total_header_size: u64,
+}
+
+/// Controls which selected information is retained in a materialized archive.
+pub struct MaterializedArchiveOptions {
+    /// Retain selected custom and filesystem entry metadata.
+    pub include_metadata: bool,
+    /// Retain directories, symbolic links, and special entries.
+    pub include_special_entries: bool,
+}
+
+/// Adds selected entries and optional metadata to a materialized single-commit archive.
+///
+/// The target must contain the selected regular files and be unencrypted. Only
+/// entries present in the filtered selected view receive filesystem metadata.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches the bounded selection APIs"
+)]
+pub fn apply_selected_view_to_archive_from_reader_with_limits(
+    reader: &mut (impl Read + Seek),
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+    filters: &FilterSet,
+    target: &[u8],
+    options: MaterializedArchiveOptions,
+    limits: ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if target.len() as u64 > max_archive_bytes {
+        return Err("target archive size limit exceeded".into());
+    }
+    let headers = load_selected_extraction_headers_with_limits(
+        reader,
+        selection,
+        passwords,
+        None,
+        Some(limits),
+    )?;
+    let mut metadata = HashMap::new();
+    let mut custom = HashMap::new();
+    for commit in headers.commits.into_iter().filter(|commit| commit.selected) {
+        let header = commit
+            .validated
+            .logical_header
+            .ok_or("password required to read selected commit metadata")?;
+        super::meta::merge_custom_metadata(&mut custom, &header.metadata);
+        for change in &header.changes {
+            match change {
+                TocChange::PutFile { path, .. }
+                | TocChange::PutDirectory { path }
+                | TocChange::PutSymlink { path, .. }
+                | TocChange::PutNamedPipe { path }
+                | TocChange::PutDevice { path, .. }
+                | TocChange::RemoveFile { path } => {
+                    metadata.remove(path);
+                }
+                TocChange::RemoveDirectory { path } => {
+                    metadata.retain(|existing: &ArchivePath, _| {
+                        existing != path
+                            && !existing
+                                .as_str()
+                                .starts_with(&format!("{}/", path.as_str()))
+                    })
+                }
+            }
+        }
+        for entry in header.entry_metadata {
+            metadata.insert(entry.path.clone(), entry);
+        }
+    }
+    reader.seek(SeekFrom::Start(0))?;
+    let selected =
+        super::list_archive_reader_with_selection_and_limits(reader, selection, passwords, limits)?;
+    let selected = filters.filter_toc(&selected)?;
+    let mut input = io::Cursor::new(target);
+    let offset = read_first_header_offset_from_reader(&mut input)?;
+    let (header, _, next) =
+        read_commit_at_offset_from_reader(&mut input, offset, limits.validation)?;
+    if next != 0 {
+        return Err("target must contain exactly one commit".into());
+    }
+    input.seek(SeekFrom::Start(offset))?;
+    let frame = HeaderFrame::read_from(&mut input, limits.validation.max_frame_payload_size)?;
+    let (descriptor, _) = EncryptionDescriptor::decode(&frame.encryption_descriptor)?;
+    if descriptor.is_header_encrypted() || descriptor.is_data_encrypted() {
+        return Err("target must be unencrypted".into());
+    }
+    let mut logical = crate::LogicalHeader::decode(
+        &frame.uncompressed(limits.validation.max_logical_header_size)?,
+    )?;
+    let mut target_paths: HashSet<_> = logical
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            TocChange::PutFile { path, .. } | TocChange::PutDirectory { path } => {
+                Some(path.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let selected_files: HashSet<_> = selected
+        .iter()
+        .filter_map(|(path, entry)| matches!(entry, TocEntry::File(_)).then_some(path.clone()))
+        .collect();
+    let target_files: HashSet<_> = logical
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            TocChange::PutFile { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    if selected_files != target_files {
+        return Err("target does not contain exactly the selected files".into());
+    }
+    for (path, entry) in selected.iter() {
+        let change = match entry {
+            TocEntry::Directory
+                if options.include_special_entries
+                    || (options.include_metadata && metadata.contains_key(path)) =>
+            {
+                Some(TocChange::PutDirectory { path: path.clone() })
+            }
+            TocEntry::Symlink { target } if options.include_special_entries => {
+                Some(TocChange::PutSymlink {
+                    path: path.clone(),
+                    target: target.clone(),
+                })
+            }
+            TocEntry::NamedPipe if options.include_special_entries => {
+                Some(TocChange::PutNamedPipe { path: path.clone() })
+            }
+            TocEntry::Device { kind, major, minor } if options.include_special_entries => {
+                Some(TocChange::PutDevice {
+                    path: path.clone(),
+                    kind: *kind,
+                    major: *major,
+                    minor: *minor,
+                })
+            }
+            _ => None,
+        };
+        if let Some(change) = change
+            && target_paths.insert(path.clone())
+        {
+            logical.changes.push(change);
+        }
+    }
+    logical.entry_metadata = if options.include_metadata {
+        metadata
+            .into_iter()
+            .filter_map(|(path, entry)| {
+                (target_paths.contains(&path) && selected.get(&path).is_some()).then_some(entry)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    logical
+        .entry_metadata
+        .sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    logical
+        .metadata
+        .retain(|key, _| key.starts_with(super::meta::RESERVED_KEY_PREFIX));
+    if options.include_metadata {
+        logical.metadata.extend(
+            custom
+                .into_iter()
+                .filter(|(key, _)| !key.starts_with(super::meta::RESERVED_KEY_PREFIX)),
+        );
+    }
+    let bytes = logical.encode()?;
+    if bytes.len() > limits.validation.max_logical_header_size
+        || bytes.len() as u64 > limits.max_total_header_size
+    {
+        return Err("materialized header size limit exceeded".into());
+    }
+    let make_frame = |size| -> Result<HeaderFrame, Box<dyn std::error::Error>> {
+        Ok(HeaderFrame::from_uncompressed(
+            CommitHeader::new(
+                header.flags,
+                header.commit_id,
+                header.data_section_size,
+                size,
+            )?,
+            &bytes,
+            frame.encryption_descriptor.clone(),
+            3,
+        )?)
+    };
+    let new_frame = make_frame(u32::try_from(make_frame(0)?.encoded_size()?)?)?;
+    let mut output = super::join::BoundedArchiveOutput {
+        cursor: io::Cursor::new(Vec::new()),
+        max_bytes: max_archive_bytes,
+    };
+    input.set_position(0);
+    if io::copy(&mut input.take(offset), &mut output)? != offset {
+        return Err("truncated target archive".into());
+    }
+    new_frame.write_to(&mut output)?;
+    output.write_all(&offset.to_le_bytes())?;
+    let result = output.cursor.into_inner();
+    super::list_archive_reader_with_selection_and_limits(
+        &mut io::Cursor::new(&result),
+        super::CommitSelection::default(),
+        &PasswordSet::default(),
+        limits,
+    )?;
+    Ok(result)
+}
+
+/// Reads effective custom metadata from the selected commits of an open archive.
+///
+/// Selected encrypted headers must be unlocked. The caller must keep the
+/// archive unchanged for the duration of this call.
+pub fn read_selected_custom_metadata_from_reader_with_limits(
+    reader: &mut (impl Read + Seek),
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+    limits: ArchiveListingLimits,
+) -> Result<BTreeMap<String, crate::MetadataType>, Box<dyn std::error::Error>> {
+    let headers = load_selected_extraction_headers_with_limits(
+        reader,
+        selection,
+        passwords,
+        None,
+        Some(limits),
+    )?;
+    let mut metadata = HashMap::new();
+    for commit in headers.commits.into_iter().filter(|commit| commit.selected) {
+        let header = commit
+            .validated
+            .logical_header
+            .ok_or("password required to read selected commit metadata")?;
+        super::meta::merge_custom_metadata(&mut metadata, &header.metadata);
+    }
+    Ok(metadata
+        .into_iter()
+        .filter(|(key, _)| !key.starts_with(super::meta::RESERVED_KEY_PREFIX))
+        .collect())
+}
+
+/// Resource limits for password key derivation in untrusted archives.
+#[derive(Debug, Clone, Copy)]
+pub struct PasswordWorkLimits {
+    pub max_memory_kib: u32,
+    pub max_iterations: u32,
+    pub max_parallelism: u32,
+    pub max_total_kib_iterations: u64,
+}
+
+/// Checks password key-derivation costs without deriving keys or decrypting headers.
+///
+/// The caller must keep the archive unchanged until the checked operation ends.
+pub fn validate_archive_password_work(
+    reader: &mut (impl Read + Seek),
+    validation: CommitValidationLimits,
+    max_commits: usize,
+    limits: PasswordWorkLimits,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut offset = read_first_header_offset_from_reader(reader)?;
+    let mut offsets = HashSet::new();
+    let mut total_work = 0u64;
+    while offset != 0 {
+        if offsets.len() >= max_commits || !offsets.insert(offset) {
+            return Err("archive commit limit exceeded or commit chain contains a cycle".into());
+        }
+        let (_, _, next) = read_commit_at_offset_from_reader(reader, offset, validation)?;
+        reader.seek(SeekFrom::Start(offset))?;
+        let frame = HeaderFrame::read_from(reader, validation.max_frame_payload_size)?;
+        let (descriptor, _) = EncryptionDescriptor::decode(&frame.encryption_descriptor)?;
+        let wrap = match descriptor {
+            EncryptionDescriptor::Password { key_wrap, .. } => Some(key_wrap),
+            EncryptionDescriptor::PasswordAndRecipients { password, .. } => Some(password),
+            _ => None,
+        };
+        if let Some(wrap) = wrap {
+            if wrap.memory_kib > limits.max_memory_kib
+                || wrap.iterations > limits.max_iterations
+                || wrap.parallelism > limits.max_parallelism
+            {
+                return Err("archive password work limit exceeded".into());
+            }
+            total_work = total_work
+                .checked_add(u64::from(wrap.memory_kib) * u64::from(wrap.iterations))
+                .ok_or("archive password work overflow")?;
+            if total_work > limits.max_total_kib_iterations {
+                return Err("archive password work limit exceeded".into());
+            }
+        }
+        offset = next;
+    }
+    Ok(())
+}
+
+/// Lists commit IDs from an archive reader without decrypting logical headers.
+///
+/// The caller must keep the archive unchanged for the duration of this call.
+pub fn list_commit_ids_from_reader_with_limits(
+    reader: &mut (impl Read + Seek),
+    validation: CommitValidationLimits,
+    max_commits: usize,
+) -> Result<Vec<[u8; 4]>, Box<dyn std::error::Error>> {
+    let mut offset = read_first_header_offset_from_reader(reader)?;
+    let mut offsets = HashSet::new();
+    let mut seen_ids = HashSet::new();
+    let mut ids = Vec::new();
+    while offset != 0 {
+        if ids.len() >= max_commits {
+            return Err("archive commit limit exceeded".into());
+        }
+        if !offsets.insert(offset) {
+            return Err("archive commit chain contains a cycle".into());
+        }
+        let (header, _, next) = read_commit_at_offset_from_reader(reader, offset, validation)?;
+        if !seen_ids.insert(header.commit_id) {
+            return Err(crate::TocError::DuplicateCommitId(header.commit_id).into());
+        }
+        ids.push(header.commit_id);
+        offset = next;
+    }
+    Ok(ids)
+}
+
+/// Resolves an exact commit name to its unique ID within a bounded archive.
+///
+/// Every commit header must be readable, including encrypted headers, so that
+/// missing or duplicate names cannot be mistaken for a unique match. The
+/// caller must keep the archive unchanged for the duration of this call.
+pub fn resolve_commit_name_from_reader_with_limits(
+    reader: &mut (impl Read + Seek),
+    name: &str,
+    passwords: &PasswordSet,
+    limits: ArchiveListingLimits,
+) -> Result<[u8; 4], Box<dyn std::error::Error>> {
+    let headers = load_selected_extraction_headers_with_limits(
+        reader,
+        super::CommitSelection::default(),
+        passwords,
+        None,
+        Some(limits),
+    )?;
+    let mut matched = None;
+    for commit in headers.commits {
+        let header = commit
+            .validated
+            .logical_header
+            .ok_or("password required to resolve commit names")?;
+        if matches!(
+            header.metadata.get(super::commit_details::COMMIT_NAME_KEY),
+            Some(crate::MetadataType::String(value)) if value == name
+        ) && matched
+            .replace(commit.validated.commit_header.commit_id)
+            .is_some()
+        {
+            return Err("commit name is ambiguous".into());
+        }
+    }
+    matched.ok_or_else(|| "commit name was not found".into())
+}
+
+/// Builds a selected table of contents while enforcing cumulative resource limits.
+///
+/// The caller must keep the archive unchanged for the duration of this call.
+pub fn list_archive_reader_with_selection_and_limits(
+    reader: &mut (impl Read + Seek),
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+    limits: ArchiveListingLimits,
+) -> Result<Toc, Box<dyn std::error::Error>> {
+    let headers = load_selected_extraction_headers_with_limits(
+        reader,
+        selection,
+        passwords,
+        None,
+        Some(limits),
+    )?;
+    if headers
+        .commits
+        .iter()
+        .any(|commit| commit.selected && commit.validated.logical_header.is_none())
+    {
+        return Err("password required to list selected commit headers".into());
+    }
+    Ok(headers.toc)
 }
 
 /// Returns IDs of selected commits in archive order.
@@ -2676,17 +3180,32 @@ fn load_selected_extraction_headers(
     passwords: &PasswordSet,
     progress: Option<&ProgressReporter<'_>>,
 ) -> Result<ExtractionHeaders, Box<dyn std::error::Error>> {
+    load_selected_extraction_headers_with_limits(file, selection, passwords, progress, None)
+}
+
+fn load_selected_extraction_headers_with_limits(
+    file: &mut (impl Read + Seek),
+    selection: super::CommitSelection<'_>,
+    passwords: &PasswordSet,
+    progress: Option<&ProgressReporter<'_>>,
+    listing_limits: Option<ArchiveListingLimits>,
+) -> Result<ExtractionHeaders, Box<dyn std::error::Error>> {
     let to = selection.to;
     let mut selector = super::commit_selection::CommitSelector::new(selection)?;
     let requested_id = to.map(parse_commit_id).transpose()?;
     let mut toc = Toc::default();
     let mut commits = Vec::new();
-    let limits = CommitValidationLimits::default();
+    let limits =
+        listing_limits.map_or_else(CommitValidationLimits::default, |limits| limits.validation);
+    let mut total_header_size = 0u64;
     let mut offset = read_first_header_offset_from_reader(file)?;
     let mut offsets = HashSet::new();
     let mut matched_to = false;
     let mut stopped_at_to = false;
     while offset != 0 {
+        if listing_limits.is_some_and(|limits| offsets.len() >= limits.max_commits) {
+            return Err("archive commit limit exceeded".into());
+        }
         if !offsets.insert(offset) {
             return Err("archive commit chain contains a cycle".into());
         }
@@ -2704,6 +3223,12 @@ fn load_selected_extraction_headers(
         }
         file.seek(SeekFrom::Start(offset))?;
         let (validated, dek) = read_header_with_passwords_from_reader(file, limits, passwords)?;
+        total_header_size = total_header_size
+            .checked_add(validated.header_uncompressed_size.unwrap_or(0))
+            .ok_or("archive header size overflow")?;
+        if listing_limits.is_some_and(|limits| total_header_size > limits.max_total_header_size) {
+            return Err("archive header size limit exceeded".into());
+        }
         let header_size = file.stream_position()?.saturating_sub(offset);
         let commit = &validated.commit_header;
         let _commit_end = offset
@@ -2796,8 +3321,17 @@ fn load_extraction_state_impl(
         progress,
         filters,
         headers,
-        skip_unselected_frame_validation,
+        ExtractionWork {
+            skip_unselected_frame_validation,
+            bounded_work: None,
+        },
     )
+}
+
+#[derive(Default)]
+struct ExtractionWork {
+    skip_unselected_frame_validation: bool,
+    bounded_work: Option<(CommitValidationLimits, u64)>,
 }
 
 fn load_extraction_state_from_reader(
@@ -2807,10 +3341,10 @@ fn load_extraction_state_from_reader(
     progress: Option<&ProgressReporter<'_>>,
     filters: Option<&FilterSet>,
     headers: Option<ExtractionHeaders>,
-    skip_unselected_frame_validation: bool,
+    work: ExtractionWork,
 ) -> Result<LoadedExtractionState, Box<dyn std::error::Error>> {
     let use_block_index =
-        filters.is_some() && (headers.is_none() || skip_unselected_frame_validation);
+        filters.is_some() && (headers.is_none() || work.skip_unselected_frame_validation);
     let ExtractionHeaders { toc, commits } = match headers {
         Some(headers) => headers,
         None => load_extraction_headers(file, to, passwords, progress)?,
@@ -2823,7 +3357,10 @@ fn load_extraction_state_from_reader(
     let mut header_bytes_read = 0_u64;
     let mut progressed_header_bytes = 0_u64;
     let mut total_blocks = 0_u64;
-    let limits = CommitValidationLimits::default();
+    let limits = work
+        .bounded_work
+        .map_or_else(CommitValidationLimits::default, |(limits, _)| limits);
+    let mut budget = work.bounded_work.map(|(_, budget)| budget);
     #[cfg(not(target_os = "wasi"))]
     let priority_pool = match super::worker_priority::worker_priority() {
         Some(priority) => Some(super::worker_priority::worker_pool(
@@ -2892,7 +3429,11 @@ fn load_extraction_state_from_reader(
         let mut block_offset = data_start;
         let mut blocks = HashMap::new();
         let mut pending_blocks = Vec::new();
-        let workers = available_compression_workers();
+        let workers = if work.bounded_work.is_some() {
+            available_compression_workers().min(2)
+        } else {
+            available_compression_workers()
+        };
         let wanted_blocks: Option<HashSet<u32>> = filters.map(|filters| {
             let mut wanted: HashSet<u32> = header
                 .changes
@@ -2975,6 +3516,7 @@ fn load_extraction_state_from_reader(
                             algorithm,
                             dek.as_ref(),
                             limits,
+                            budget.as_mut(),
                             #[cfg(not(target_os = "wasi"))]
                             priority_pool.as_ref(),
                         )?);
@@ -3006,6 +3548,9 @@ fn load_extraction_state_from_reader(
                 {
                     return Err(crate::FramingError::InvalidSize.into());
                 }
+                if block_indices.len() as u64 > limits.max_blocks.saturating_sub(total_blocks) {
+                    return Err("archive exceeds the extraction block limit".into());
+                }
                 if let Some(nonce) = nonce
                     && !nonces.insert(nonce)
                 {
@@ -3030,6 +3575,7 @@ fn load_extraction_state_from_reader(
                             algorithm,
                             dek.as_ref(),
                             limits,
+                            budget.as_mut(),
                             #[cfg(not(target_os = "wasi"))]
                             priority_pool.as_ref(),
                         )?);
@@ -3047,6 +3593,7 @@ fn load_extraction_state_from_reader(
                 algorithm,
                 dek.as_ref(),
                 limits,
+                budget.as_mut(),
                 #[cfg(not(target_os = "wasi"))]
                 priority_pool.as_ref(),
             )?);

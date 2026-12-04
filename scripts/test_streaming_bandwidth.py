@@ -228,13 +228,13 @@ def run_case(
 
         print(f"\nSummary: ZAR to {mode}")
         print(f"Elapsed including client output: {elapsed:.2f} s")
-        print(f"Compressed archive transferred: {source.stat().st_size:,} bytes")
+        print(f"Source archive size: {source.stat().st_size:,} bytes")
         print(f"Uncompressed regular-file contents: {content_bytes:,} bytes")
         print(
             f"Effective uncompressed throughput: {content_bytes * 8 / elapsed / 1_000_000:.3f} Mbit/s"
         )
         print(
-            f"Effective compressed throughput: {source.stat().st_size * 8 / elapsed / 1_000_000:.3f} Mbit/s"
+            f"Effective archive throughput: {source.stat().st_size * 8 / elapsed / 1_000_000:.3f} Mbit/s"
         )
         for index, (label, cpu_seconds) in enumerate(
             (("Server", server_cpu), ("Client", client_cpu))

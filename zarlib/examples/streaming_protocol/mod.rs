@@ -1,6 +1,17 @@
 use std::io::{self, Read, Write};
 
-pub const MAGIC_STREAMING: &[u8; 8] = b"ZARREQ03";
+#[allow(
+    dead_code,
+    reason = "the shared module is compiled by separate examples"
+)]
+pub const MAGIC_COMPRESSED_LEGACY: &[u8; 8] = b"ZARREQ04";
+pub const MAGIC_COMPRESSED: &[u8; 8] = b"ZARREQ05";
+#[allow(
+    dead_code,
+    reason = "the shared module is compiled by separate examples"
+)]
+pub const MAGIC_FILE_COMPRESSED_LEGACY: &[u8; 8] = b"ZARFIL04";
+pub const MAGIC_FILE_COMPRESSED: &[u8; 8] = b"ZARFIL05";
 pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_PATTERNS: usize = 64;
 pub const MAX_FILES: usize = 1_000_000;

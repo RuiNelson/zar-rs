@@ -15,6 +15,291 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use xxhash_rust::xxh3::Xxh3;
 use zeroize::Zeroizing;
 
+/// Maximum uncompressed size of one transport block.
+pub const COMPRESSED_STREAM_BLOCK_SIZE: usize = 1024 * 1024;
+const MAX_COMPRESSED_STREAM_PAYLOAD: usize = 2 * COMPRESSED_STREAM_BLOCK_SIZE;
+
+/// Identifies a block within one transfer direction across reconnections.
+///
+/// Stream IDs are generated from 128 random bits, so collisions are possible
+/// but extremely unlikely. A block ID must not be reused for different data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StreamBlockId {
+    /// Randomly generated identifier for the transfer direction.
+    pub stream_id: [u8; 16],
+    /// Zero-based index of the block within that direction.
+    pub block_index: u32,
+}
+
+/// A bidirectional stream of bounded, checksummed ZAR blocks.
+///
+/// Writes are buffered across calls and compressed into blocks; call `flush`
+/// before waiting for a peer or handing off the underlying stream. Reads
+/// reject uncompressed, out-of-order, oversized, or damaged blocks. This
+/// provides integrity checking, not authentication or encryption. Each
+/// direction uses its own random stream ID and supports at most 2^32 blocks.
+/// The legacy format does not provide stream IDs.
+#[derive(Debug)]
+pub struct CompressedStream<S> {
+    inner: S,
+    pending: Vec<u8>,
+    decoded: Vec<u8>,
+    decoded_position: usize,
+    identified: bool,
+    write_stream_id: Option<[u8; 16]>,
+    read_stream_id: Option<[u8; 16]>,
+    next_write_index: u64,
+    next_read_index: u64,
+    last_written_block: Option<StreamBlockId>,
+    current_read_block: Option<StreamBlockId>,
+    last_read_block: Option<StreamBlockId>,
+    read_failed: bool,
+    write_failed: bool,
+}
+
+impl<S> CompressedStream<S> {
+    /// Wraps a readable and/or writable stream.
+    pub fn new(inner: S) -> Self {
+        Self {
+            inner,
+            pending: Vec::new(),
+            decoded: Vec::new(),
+            decoded_position: 0,
+            identified: true,
+            write_stream_id: None,
+            read_stream_id: None,
+            next_write_index: 0,
+            next_read_index: 0,
+            last_written_block: None,
+            current_read_block: None,
+            last_read_block: None,
+            read_failed: false,
+            write_failed: false,
+        }
+    }
+
+    /// Wraps the legacy transport format, which has no globally unique block IDs.
+    pub fn new_legacy(inner: S) -> Self {
+        let mut stream = Self::new(inner);
+        stream.identified = false;
+        stream
+    }
+
+    /// Restarts identified directions at the specified next block boundaries.
+    ///
+    /// Callers must replay the same block contents and boundaries for the same
+    /// IDs, and discard any partially delivered block before resuming. They
+    /// must coordinate checkpoints and acknowledgements with their peer; this
+    /// method does not reconnect or retransmit automatically.
+    pub fn resume(
+        inner: S,
+        next_write: Option<StreamBlockId>,
+        next_read: Option<StreamBlockId>,
+    ) -> Self {
+        let mut stream = Self::new(inner);
+        if let Some(id) = next_write {
+            stream.write_stream_id = Some(id.stream_id);
+            stream.next_write_index = u64::from(id.block_index);
+        }
+        if let Some(id) = next_read {
+            stream.read_stream_id = Some(id.stream_id);
+            stream.next_read_index = u64::from(id.block_index);
+        }
+        stream
+    }
+
+    /// Returns the last block fully written to the underlying stream, if identified.
+    /// This does not imply that the peer received or committed it.
+    pub fn last_written_block(&self) -> Option<StreamBlockId> {
+        self.last_written_block
+    }
+
+    /// Returns the last block fully delivered to the reader, if identified.
+    pub fn last_read_block(&self) -> Option<StreamBlockId> {
+        self.last_read_block
+    }
+
+    /// Returns the identity of the next write, including a failed partial write.
+    pub fn next_write_block(&self) -> Option<StreamBlockId> {
+        Some(StreamBlockId {
+            stream_id: self.write_stream_id?,
+            block_index: u32::try_from(self.next_write_index).ok()?,
+        })
+    }
+}
+
+impl<S: Write> CompressedStream<S> {
+    fn write_block(&mut self) -> io::Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let block_index = u32::try_from(self.next_write_index)
+            .map_err(|_| io::Error::other("transport block index exhausted"))?;
+        let mut contents = Vec::new();
+        let id = if self.identified {
+            let stream_id = match self.write_stream_id {
+                Some(id) => id,
+                None => {
+                    let mut id = [0; 16];
+                    getrandom::fill(&mut id)
+                        .map_err(|error| io::Error::other(error.to_string()))?;
+                    self.write_stream_id = Some(id);
+                    id
+                }
+            };
+            contents.extend_from_slice(&stream_id);
+            Some(StreamBlockId {
+                stream_id,
+                block_index,
+            })
+        } else {
+            None
+        };
+        contents.extend_from_slice(&self.pending);
+        let frame = crate::BlockFrame::from_uncompressed_compressed(
+            block_index,
+            &contents,
+            EncodingOptions::default().compression_level,
+        )
+        .map_err(io::Error::other)?;
+        if let Err(error) = frame.write_to(&mut self.inner) {
+            self.write_failed = true;
+            return Err(io::Error::other(error));
+        }
+        self.pending.clear();
+        self.last_written_block = id;
+        self.next_write_index += 1;
+        Ok(())
+    }
+
+    /// Flushes pending data and returns the underlying stream.
+    ///
+    /// Any decoded bytes not yet read from this wrapper are discarded.
+    pub fn finish(mut self) -> io::Result<S> {
+        self.flush()?;
+        Ok(self.inner)
+    }
+}
+
+impl<S: Write> Write for CompressedStream<S> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.write_failed {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "transport write failed; resume on a new stream",
+            ));
+        }
+        if !bytes.is_empty() && self.next_write_index > u64::from(u32::MAX) {
+            return Err(io::Error::other("transport block index exhausted"));
+        }
+        let count = bytes
+            .len()
+            .min(COMPRESSED_STREAM_BLOCK_SIZE - self.pending.len());
+        self.pending.extend_from_slice(&bytes[..count]);
+        if self.pending.len() == COMPRESSED_STREAM_BLOCK_SIZE {
+            self.write_block()?;
+        }
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.write_failed {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "transport write failed; resume on a new stream",
+            ));
+        }
+        self.write_block()?;
+        if let Err(error) = self.inner.flush() {
+            self.write_failed = true;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+impl<S: Read> Read for CompressedStream<S> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        if self.read_failed {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "transport read failed; resume on a new stream",
+            ));
+        }
+        if self.decoded_position == self.decoded.len() {
+            let mut first = [0_u8; 1];
+            if self.inner.read(&mut first)? == 0 {
+                return Ok(0);
+            }
+            let result = (|| -> io::Result<()> {
+                let mut input = first.as_slice().chain(&mut self.inner);
+                let frame = crate::BlockFrame::read_from(&mut input, MAX_COMPRESSED_STREAM_PAYLOAD)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                if frame.flags != 0 || u64::from(frame.block_index) != self.next_read_index {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid transport block",
+                    ));
+                }
+                let decoded = frame
+                    .uncompressed_at_most(
+                        COMPRESSED_STREAM_BLOCK_SIZE + if self.identified { 16 } else { 0 },
+                    )
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                if self.identified {
+                    if decoded.len() <= 16 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "missing transport block identity or data",
+                        ));
+                    }
+                    let mut stream_id = [0; 16];
+                    stream_id.copy_from_slice(&decoded[..16]);
+                    if self
+                        .read_stream_id
+                        .is_some_and(|expected| expected != stream_id)
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "transport stream identity changed",
+                        ));
+                    }
+                    self.read_stream_id = Some(stream_id);
+                    self.current_read_block = Some(StreamBlockId {
+                        stream_id,
+                        block_index: frame.block_index,
+                    });
+                }
+                if decoded.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "empty transport block",
+                    ));
+                }
+                self.decoded = decoded;
+                self.decoded_position = if self.identified { 16 } else { 0 };
+                self.next_read_index += 1;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                self.read_failed = true;
+                return Err(error);
+            }
+        }
+        let count = output.len().min(self.decoded.len() - self.decoded_position);
+        output[..count]
+            .copy_from_slice(&self.decoded[self.decoded_position..self.decoded_position + count]);
+        self.decoded_position += count;
+        if self.decoded_position == self.decoded.len() {
+            self.last_read_block = self.current_read_block.take();
+        }
+        Ok(count)
+    }
+}
+
 /// A regular file to add to a new archive. The reader is consumed to EOF.
 pub struct StreamInput<'a> {
     pub path: &'a str,
@@ -41,6 +326,45 @@ pub fn create_archive_from_readers(
     options: EncodingOptions,
     encryption: Option<StreamEncryption<'_>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    create_archive_from_readers_with_metadata(archive, inputs, &[], &[], options, encryption)
+}
+
+/// Creates a single-commit archive with explicit directories and entry metadata.
+pub fn create_archive_from_readers_with_metadata(
+    archive: &mut (impl Write + Seek),
+    inputs: &mut [StreamInput<'_>],
+    directories: &[ArchivePath],
+    entry_metadata: &[crate::EntryMetadata],
+    options: EncodingOptions,
+    encryption: Option<StreamEncryption<'_>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let entries: Vec<_> = directories
+        .iter()
+        .cloned()
+        .map(|path| TocChange::PutDirectory { path })
+        .collect();
+    create_archive_from_readers_with_entries(
+        archive,
+        inputs,
+        &entries,
+        entry_metadata,
+        options,
+        encryption,
+    )
+}
+
+/// Creates a single-commit archive with non-file entries and entry metadata.
+///
+/// `entries` may contain only directory, symbolic link, named pipe, and device
+/// additions. Paths must be unique across all inputs and entries.
+pub fn create_archive_from_readers_with_entries(
+    archive: &mut (impl Write + Seek),
+    inputs: &mut [StreamInput<'_>],
+    entries: &[TocChange],
+    entry_metadata: &[crate::EntryMetadata],
+    options: EncodingOptions,
+    encryption: Option<StreamEncryption<'_>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     if !(MIN_CREATE_BLOCK_SIZE..=MAX_CREATE_BLOCK_SIZE).contains(&options.block_size) {
         return Err("invalid streaming block size".into());
     }
@@ -55,7 +379,7 @@ pub fn create_archive_from_readers(
         paths.push(path);
     }
     let mut check_toc = Toc::default();
-    let placeholder = paths
+    let mut placeholder = paths
         .iter()
         .map(|path| {
             Ok(TocChange::PutFile {
@@ -64,7 +388,26 @@ pub fn create_archive_from_readers(
             })
         })
         .collect::<Result<Vec<_>, crate::TocError>>()?;
+    for entry in entries {
+        let path = match entry {
+            TocChange::PutDirectory { path }
+            | TocChange::PutSymlink { path, .. }
+            | TocChange::PutNamedPipe { path }
+            | TocChange::PutDevice { path, .. } => path,
+            _ => return Err("stream entries must be non-file additions".into()),
+        };
+        if !seen.insert(path.clone()) {
+            return Err(format!("duplicate archive path: {path}").into());
+        }
+        placeholder.push(entry.clone());
+    }
     check_toc.apply_archive_commit(1_u32.to_le_bytes(), &placeholder)?;
+    let mut metadata_paths = BTreeSet::new();
+    for entry in entry_metadata {
+        if !seen.contains(&entry.path) || !metadata_paths.insert(entry.path.clone()) {
+            return Err("entry metadata must identify a unique input path".into());
+        }
+    }
 
     if archive.seek(SeekFrom::End(0))? != 0 {
         return Err("streaming archive destination must be empty".into());
@@ -171,8 +514,10 @@ pub fn create_archive_from_readers(
         changes.push(TocChange::PutFile { path, entry });
     }
 
+    changes.extend_from_slice(entries);
     let logical = LogicalHeader::with_block_size(changes, options.block_size as u32)
-        .with_block_index(block_index);
+        .with_block_index(block_index)
+        .with_entry_metadata(entry_metadata.to_vec());
     let mut metadata = group_size_metadata(&logical, &block_sizes)?;
     metadata.extend(commit_metadata(None)?);
     let header_bytes = logical.with_metadata(metadata).encode()?;

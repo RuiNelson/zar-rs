@@ -4,10 +4,10 @@ cd ../zarlib-cli
 cargo publish
 cd ../zarlib-gui
 cargo publish
-cd ../czarlib
+cd ../bindings/czarlib
 cargo publish
-cd ../zcopy
+cd ../../apps/zcopy
 cargo publish
-cd ../zarmcp
+cd ../../zarmcp
 cargo publish
 cd ..

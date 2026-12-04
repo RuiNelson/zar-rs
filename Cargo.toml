@@ -3,13 +3,15 @@ members = [
     "zarlib",
     "zarlib-cli",
     "zarlib-gui",
-    "pyzarlib",
-    "czarlib",
-    "cxxzarlib",
-    "zcopy",
-    "wasizarlib",
+    "bindings/pyzarlib",
+    "bindings/czarlib",
+    "bindings/cxxzarlib",
+    "apps/zcopy",
+    "bindings/wasizarlib",
     "zarmcp",
     "zarmount",
+    "apps/zarserver",
+    "apps/zarclient",
 ]
 exclude = ["vendor/eframe"]
 resolver = "3"

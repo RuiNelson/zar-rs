@@ -1,7 +1,7 @@
 # CoreZAR
 
 `CoreZAR` is the Swift package for the Rust `zarlib` archive library. It wraps
-the C ABI of [`czarlib`](../czarlib/README.md) in Swift types: archive
+the C ABI of [`czarlib`](../bindings/czarlib/README.md) in Swift types: archive
 operations are methods on `ZARArchive`, options and results are structs and
 enums, commit IDs are `CommitID` values, errors are thrown as `ZARError`, and
 streaming uses Swift reader/writer protocols. See [Documentation](#documentation)
@@ -308,7 +308,7 @@ try archive.extract(to: "restored", options: ExtractOptions(selection: .upTo(1))
 ```
 
 Source paths may also be `.zip`, `.7z`, `.rar`, `.iso`, `.tar`, `.tar.gz`,
-`.tgz`, or `.gz` files; the [C guide](../czarlib/README.md) documents the limits
+`.tgz`, or `.gz` files; the [C guide](../bindings/czarlib/README.md) documents the limits
 of these imports. For the raw JSON dispatcher behind the typed API, see
 `ZARLibrary.executeJSON(_:request:)`.
 
@@ -326,7 +326,7 @@ macOS, glibc Linux (x86_64 and arm64), and the iOS Simulator.
 
 | Path | Contents |
 | --- | --- |
-| `Sources/CZarLib` | Clang module map over `czarlib/include/czarlib.h` |
+| `Sources/CZarLib` | Clang module map over `bindings/czarlib/include/czarlib.h` |
 | `Sources/CZarLibWASISupport` | WASI-only pthread fallbacks needed by the Rust standard library |
 | `Sources/CoreZAR` | Swift API |
 | `Tests/CoreZARTests` | XCTest suite |

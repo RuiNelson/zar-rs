@@ -1427,16 +1427,17 @@ impl GlutinWindowContext {
             .get_mut(&viewport_id)
             .expect("viewport doesn't exist");
 
+        #[cfg(all(target_os = "windows", feature = "accesskit"))]
+        let window_created = viewport.window.is_none();
         let window = if let Some(window) = &mut viewport.window {
             window
         } else {
             log::debug!("Creating a window for viewport {viewport_id:?}");
-            let (window, viewport_info) = create_window_for_viewport(
-                &self.egui_ctx,
-                &self.gl_config,
-                &viewport.builder,
-                event_loop,
-            )?;
+            let builder = viewport.builder.clone();
+            #[cfg(all(target_os = "windows", feature = "accesskit"))]
+            let builder = builder.with_visible(false);
+            let (window, viewport_info) =
+                create_window_for_viewport(&self.egui_ctx, &self.gl_config, &builder, event_loop)?;
             viewport.info = viewport_info;
             viewport.window.insert(window)
         };
@@ -1458,6 +1459,11 @@ impl GlutinWindowContext {
             }
             egui_winit
         });
+
+        #[cfg(all(target_os = "windows", feature = "accesskit"))]
+        if window_created && viewport.builder.visible.unwrap_or(true) {
+            window.set_visible(true);
+        }
 
         if viewport.gl_surface.is_none() {
             log::debug!("Creating a gl_surface for viewport {viewport_id:?}");

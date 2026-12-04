@@ -271,6 +271,9 @@ directory named `foo` (the archive filename without `.zar`). The normal
 no-argument launch opens the main window with a new, empty, unsaved archive
 using the configured defaults. Opening a `.zar` file directly opens that
 archive in the manager instead.
+`zarg --context compress-to-zar -- PATH...` starts a new unsaved archive and
+opens Add to archive with the specified paths selected; save the archive after
+adding the files. This action is not currently registered by the installer.
 Save and Save as are unavailable while the latest archive state is empty, and
 switching away from an empty archive does not prompt about unsaved changes.
 

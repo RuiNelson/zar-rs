@@ -189,6 +189,29 @@ they do not require buffering an entire file. They do not provide non-seekable
 archive input or output. Existing path-based APIs retain their existing
 parallel processing and filesystem behavior.
 
+For non-seekable transport, `CompressedStream` wraps a `Read` and/or `Write`
+stream with independently ordered, checksummed ZAR blocks in each direction.
+It combines writes in blocks of up to 1 MiB and splits larger inputs. Flush
+before waiting for the peer; `finish` flushes and returns the wrapped stream.
+Checksums are not authentication or encryption; use TLS for those properties.
+Each identified block carries a random 128-bit transfer-direction ID and a
+nonwrapping 32-bit block index. `last_read_block`, `last_written_block`, and
+`next_write_block` expose positions for recovery; a completed write is not a
+peer acknowledgement. `CompressedStream::resume` accepts the next block IDs,
+but callers must manage acknowledgement, reconnecting, partial-block rollback,
+and replaying identical block contents and boundaries themselves. Random IDs
+are collision-resistant rather than guaranteed unique.
+
+For automatic reconnection and replay, `send_recoverable_stream` and
+`receive_recoverable_stream` provide an opt-in, separate protocol with bounded
+retries and block acknowledgements. Their connection callbacks must reconnect
+to the same authenticated peer and establish TLS on each attempt. The receiver
+deduplicates retransmitted blocks, but acknowledgements do not guarantee durable
+storage and the final acknowledgement can be lost after completion. The
+source must remain unchanged, and failed output may be partial. Recovery state
+does not survive process termination. See [streaming support](streaming.md)
+for retry configuration and limitations. The TCP examples do not use this protocol.
+
 ### TCP streaming example
 
 The [server](../zarlib/examples/streaming_server.rs) sends one regular file,
@@ -206,10 +229,16 @@ cargo run -p zarlib --example streaming_client -- 127.0.0.1:7878 received.zar RE
 
 The server accepts one connection and the input file must not change during
 transfer. The client refuses to overwrite an existing archive. The protocol
-uses an eight-byte big-endian length and rejects incomplete transfers. On error
+uses the `ZARFIL05` marker, an eight-byte big-endian uncompressed length and
+compressed ZAR blocks, and rejects incomplete transfers. Current clients also
+accept older uncompressed and `ZARFIL04` responses, but older clients cannot read the
+new response. On error
 the archive or redirected output may be partial; discard it. This is a
-minimal local demonstration, without authentication, TLS, or transfer size
-limits, and is not suitable for untrusted networks.
+minimal local demonstration without transfer size limits. For TLS, append
+`--tls-ca ca.pem --tls-server-name localhost` after the three positional
+arguments and configure the server with a matching certificate. Optional
+username/password authentication is described in the
+[streaming guide](./streaming.md#client-authentication).
 
 The server logs client requests to stderr by default. Pass `-q` or `--quiet`
 to suppress request logs; its listening message and errors remain visible.
@@ -243,18 +272,23 @@ throughput, and ETA display as `zarc` is shown on stderr by default;
 `--no-progress` disables it. A failed transfer may leave partial output.
 
 Directory mode uses a separate request/response protocol from the one-file
-example: a `ZARREQ03` magic value, length-prefixed UTF-8 archive name and
+example: a `ZARREQ05` magic value followed by identified compressed ZAR blocks in each
+direction. Their decoded contents are a length-prefixed UTF-8 archive name and
 patterns, followed by either an error or the file count, total uncompressed
 bytes, and a per-file status followed by length-framed paths and file contents.
 An empty archive name and zero patterns request the archive list. The server
-also accepts older `ZARREQ01` and `ZARREQ02` requests, which stage all selected
-files before responding; `ZARREQ01` responses omit the total byte count. The
-current client requires a server that supports `ZARREQ03`. Requests are limited
+also accepts uncompressed `ZARREQ01`, `ZARREQ02`, and `ZARREQ03` requests and
+compressed `ZARREQ04` requests without stream IDs;
+the first two stage all selected files before responding, and `ZARREQ01`
+responses omit the total byte count. The current directory client requires a
+server that supports `ZARREQ05`. Requests are limited
 to 64 patterns and 64 KiB per text field;
-there is no file-size or total-transfer limit. Like the original example, this
-mode has no authentication or TLS. Run it only on a trusted network, with a
-trusted archive directory and output directory that other users cannot modify
-during a transfer.
+there is no file-size or total-transfer limit. Both modes use plaintext by
+default. The server, directory client and tree client also support optional TLS;
+see [streaming support](./streaming.md#tcp-examples) for configuration. TLS
+verifies the server; optional password authentication can restrict access to
+configured users. Use trusted archive and output directories that other users
+cannot modify during a transfer.
 
 On Linux, `python scripts/test_streaming_bandwidth.py` builds the release
 examples and sends `testdata/linux-4.0.1.zar` over loopback limited to
@@ -263,8 +297,8 @@ the ZAR and uses zarlib's existing tree extraction to restore the files. The scr
 the archive hash and compares file contents, directories, and symlink targets
 against a reference extraction. It samples server and client CPU and resident
 memory every 0.5 seconds. The summary reports effective throughput for both
-compressed archive bytes and uncompressed regular-file contents; elapsed time
-includes client output and extraction, not just network transfer. CPU is
+source archive bytes and uncompressed regular-file contents, not wire bytes;
+elapsed time includes client output and extraction, not just network transfer. CPU is
 expressed as 100% per core, and RSS peaks are sampled estimates.
 
 The test needs `cargo`, `unshare`, `ip`, and `tc`, and permission to create
@@ -583,7 +617,7 @@ files can reuse existing blocks regardless of the extension policy.
 
 ## Python bindings
 
-The workspace also includes [pyzarlib](../pyzarlib/README.md), a PyO3 package
+The workspace also includes [pyzarlib](../bindings/pyzarlib/README.md), a PyO3 package
 that exposes high-level create, add, remove, join, check, info, list, and
 extract operations to Python. See its README for build instructions, API
 options, and examples.

@@ -131,7 +131,7 @@ output="$ROOT/swift/XCFrameworks/CZarLib.xcframework"
 rm -rf "$work"
 mkdir -p "$work/Headers/CZarLib"
 
-cp "$ROOT/czarlib/include/czarlib.h" "$ROOT/swift/Sources/CZarLib/corezar_support.h" "$work/Headers/CZarLib/"
+cp "$ROOT/bindings/czarlib/include/czarlib.h" "$ROOT/swift/Sources/CZarLib/corezar_support.h" "$work/Headers/CZarLib/"
 cat > "$work/Headers/CZarLib/module.modulemap" <<'EOF'
 module CZarLib {
     header "czarlib.h"

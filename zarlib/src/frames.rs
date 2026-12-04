@@ -489,6 +489,27 @@ impl BlockFrame {
         })
     }
 
+    /// Compresses a block even when compression increases its size.
+    pub fn from_uncompressed_compressed(
+        block_index: u32,
+        bytes: &[u8],
+        compression_level: i32,
+    ) -> Result<Self, FramingError> {
+        let payload = compress_block(bytes, compression_level)
+            .map_err(|error| FramingError::Io(error.to_string()))?;
+        if payload.len() > u32::MAX as usize {
+            return Err(FramingError::InvalidSize);
+        }
+        let checksum = xxh3_64(&payload);
+        Ok(Self {
+            flags: 0,
+            block_index,
+            nonce: None,
+            payload,
+            checksum,
+        })
+    }
+
     pub fn from_uncompressed_encrypted(
         block_index: u32,
         bytes: &[u8],

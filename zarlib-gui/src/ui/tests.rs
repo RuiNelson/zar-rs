@@ -6382,6 +6382,39 @@ fn wait_for_open_password_dialog(app: &mut ZargApp) {
 }
 
 #[test]
+fn opening_archive_shows_available_commit_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("named.zar");
+    let input = directory.path().join("input.txt");
+    std::fs::write(&input, b"contents").unwrap();
+    operations::create_archive_with_commit_details(
+        archive.to_str().unwrap(),
+        &[input],
+        false,
+        EncodingOptions::default(),
+        Some((b"secret", ContentAead::Aes256Gcm, EncryptionScope::Data)),
+        None,
+        CreateFilterOptions {
+            input: CreateInputOptions::default(),
+            filters: &FilterSet::default(),
+        },
+        operations::CommitDetails {
+            name: Some("named_commit"),
+            description: None,
+        },
+    )
+    .unwrap();
+    let mut app = ZargApp::default();
+    app.open_archive_now(archive, None);
+    wait_for_open_password_dialog(&mut app);
+    let dialog = app.open_password_dialog.as_ref().unwrap();
+    assert!(dialog.rows[0].encrypted);
+    assert_eq!(dialog.rows[0].name.as_deref(), Some("named_commit"));
+    dialog.answers.send(None).unwrap();
+    wait_for_worker(&mut app);
+}
+
+#[test]
 fn opening_encrypted_archive_accepts_per_commit_passwords_and_cancel() {
     let directory = tempfile::tempdir().unwrap();
     let archive = directory.path().join("multiple.zar");
@@ -6435,6 +6468,9 @@ fn opening_encrypted_archive_accepts_per_commit_passwords_and_cancel() {
     assert_eq!(dialog.rows.len(), 3);
     assert!(!dialog.rows[0].encrypted);
     assert!(dialog.rows[1].encrypted && dialog.rows[2].encrypted);
+    assert_eq!(dialog.rows[0].name, None);
+    assert_eq!(dialog.rows[1].name, None);
+    assert_eq!(dialog.rows[2].name, None);
     dialog.answers.send(None).unwrap();
     wait_for_worker(&mut app);
     assert_eq!(app.archive, "previous.zar");
@@ -6578,6 +6614,49 @@ fn opening_encrypted_archive_accepts_per_commit_passwords_and_cancel() {
     let view = app.info_view.as_ref().expect("archive info loaded");
     assert!(view.commits[1].commit.details.is_some());
     assert!(view.commits[2].commit.details.is_none());
+}
+
+#[test]
+fn compress_context_opens_add_dialog_after_creating_archive() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first file.txt");
+    let second = directory.path().join("folder");
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::create_dir(&second).unwrap();
+
+    let mut app = ZargApp::from_context_action(
+        ContextAction::CompressToZar,
+        vec![first.clone(), second.clone()],
+        &crate::settings::Settings::default(),
+    )
+    .unwrap();
+    wait_for_worker(&mut app);
+
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert!(!app.read_archive.is_empty());
+    assert_eq!(app.operation.kind, Some(OperationKind::AddToArchive));
+    assert_eq!(app.operation.input_paths, [first, second]);
+
+    click_add_archive_action(&mut app);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert!(app.entries.iter().any(|(path, _)| path == "first file.txt"));
+    assert!(app.entries.iter().any(|(path, _)| path == "folder"));
+}
+
+#[test]
+fn compress_context_rejects_missing_selection() {
+    let settings = crate::settings::Settings::default();
+    assert!(ZargApp::from_context_action(ContextAction::CompressToZar, vec![], &settings).is_err());
+    let directory = tempfile::tempdir().unwrap();
+    assert!(
+        ZargApp::from_context_action(
+            ContextAction::CompressToZar,
+            vec![directory.path().join("missing")],
+            &settings,
+        )
+        .is_err()
+    );
 }
 
 #[test]
