@@ -15,17 +15,64 @@ It validates selected data and the file checksum; it does not necessarily
 validate unselected blocks. Use `check_archive_with_recovery` to check the
 whole archive.
 
+`CompressedStream` wraps readable and writable transports in checksummed,
+compressed ZAR blocks in both directions. It combines consecutive writes up
+to 1 MiB and splits larger transfers across blocks. Call `flush` before
+waiting for a peer; `finish` flushes and returns the underlying stream. Block
+checksums detect corruption but do not authenticate or encrypt the transport.
+Each block ID combines a random 128-bit ID for its transfer direction with a
+32-bit block index; indexes never wrap. The ID is carried in the compressed,
+checksummed block. `last_read_block` reports only fully delivered blocks, and
+`next_write_block` identifies a block even after a partial write failure.
+`CompressedStream::resume` restores the next read and write IDs at block
+boundaries. Callers must coordinate acknowledgements, preserve the original
+block data and boundaries, and roll back partial delivery before replaying.
+IDs are collision-resistant, not mathematically guaranteed unique. Automatic
+reconnection and retransmission are not implemented by the examples.
+
+For opt-in automatic recovery, use `send_recoverable_stream` and
+`receive_recoverable_stream` on opposite ends of a connection. They use a
+separate `ZARREC01` protocol, not the `CompressedStream` or example protocols.
+Pass each function a connector closure that creates or accepts a fresh
+`Read + Write` connection on every call, including after a disconnect. The
+closure must select and authenticate the same peer each time, reestablish TLS
+when used, and configure read and write timeouts. `StreamRecoveryOptions`
+limits total reconnects and specifies the delay; its default is three
+reconnects with a 100 ms delay. A zero limit disables retries.
+
+The sender reads up to 1 MiB at a time, retaining the exact compressed block
+until the receiver acknowledges it. The receiver writes a validated block once
+and recognizes a repeated block when its acknowledgement was lost. Connection
+failures are retried; corrupt frames, protocol errors, source errors and
+destination errors are not. Retry state is in memory only. Keep the source
+unchanged throughout the transfer and stage output if atomic publication is
+needed. An acknowledgement means the destination accepted a write, not that it
+is durable. A lost final acknowledgement can leave the sender uncertain whether
+the receiver completed. Each invocation transfers one direction; use separate
+connections for simultaneous bidirectional transfers. These APIs do not add
+recovery to the example clients or servers.
+
 The archive must be seekable because its headers follow its data. These APIs
 buffer blocks and metadata rather than requiring a whole file in memory. An
 error may leave partial output, so callers should stage output when atomic
 publication is needed.
 
+On non-WASI targets, `zarlib::tls` also provides synchronous TCP transport.
+Create a server configuration with `server_config` using a PEM certificate
+chain and private key, or a client configuration with `client_config` using a
+PEM trust store. Wrap an existing `TcpStream` with `server` or `client`; the
+client additionally verifies the server's DNS name or IP address. Set socket
+timeouts before wrapping. The client handshake completes during `client`,
+whereas the server handshake occurs on the first read or write. TLS is
+independent of archive encryption. `zarlib::auth` provides a username/password
+handshake over TLS, Argon2id user records, and a shared per-user login attempt
+limiter. Applications manage user records and authorization themselves.
+
 ## TCP examples
 
 The [streaming server](../zarlib/examples/streaming_server.rs) has two modes:
 
-1. **File:** send one regular file, framed by an eight-byte big-endian size,
-   to one connection. The
+1. **File:** send one regular file in compressed blocks to one connection. The
    [tree client](../zarlib/examples/streaming_tree_client.rs) can save a
    received ZAR or stage it and extract its tree.
 2. **Directory:** serve requests for archives directly inside a directory.
@@ -46,16 +93,70 @@ cargo run --release -p zarlib --example streaming_client -- 127.0.0.1:7878 \
 The client defaults to the current output directory and refuses existing files
 unless `--force` is used. It displays progress on an interactive terminal;
 `--no-progress` disables it. The server logs requests unless `--quiet` is used.
-The directory protocol sends selected file contents uncompressed, preparing one
+The directory protocol sends selected files in compressed blocks, preparing one
 file at a time; files larger than 8 MiB are staged temporarily. Case-distinct
 paths remain distinct on the server, but can collide on a case-insensitive
 client filesystem. With `--force`, such a collision can overwrite an earlier
 received file. Failed transfers may leave partial output.
 
-These are demonstrations, not authenticated or encrypted network services.
-Use trusted networks and directories. Directory mode requires matching
-`ZARREQ03` client/server support; the server also accepts older `ZARREQ01`
-and `ZARREQ02` requests. See the
+The examples use plaintext by default. For optional TLS, configure the server
+with `--tls-cert server.pem --tls-key server-key.pem` and either client with
+`--tls-ca ca.pem --tls-server-name localhost`, substituting the trusted CA and
+the name or IP in the server certificate. The server certificate file contains
+the PEM certificate chain; the key file contains its PEM private key. Both
+options on each side are required together. TLS authenticates the server and
+encrypts the connection. Client authentication is optional and described below.
+
+For example, with a certificate for `localhost`:
+
+```sh
+cargo run --release -p zarlib --example streaming_server -- \
+  127.0.0.1:7878 testdata --tls-cert server.pem --tls-key server-key.pem
+cargo run --release -p zarlib --example streaming_client -- \
+  127.0.0.1:7878 --list --tls-ca ca.pem --tls-server-name localhost
+```
+
+For file mode, start the server with a ZAR file instead of the directory, then
+use `streaming_tree_client 127.0.0.1:7878 archive received.zar --tls-ca ca.pem
+--tls-server-name localhost` to receive it.
+The legacy client also accepts these TLS options when receiving a single file
+into a new archive.
+
+### Client authentication
+
+For username/password authentication, create a password file with 1 to 256
+bytes. Its bytes are the password exactly, including any newline; restrict file
+permissions to the account running the client. Generate a salted Argon2id user
+record and store it in a server-side user database:
+
+```sh
+cargo run --release -p zarlib --example streaming_user -- alice password-file > users.txt
+```
+
+The database contains one `username:hash` record per line. Usernames are
+case-sensitive, 1 to 64 ASCII bytes, and may contain letters, digits, `.`, `_`
+and `-`. Repeat the generator for additional users and protect the database
+from unauthorized changes. Start the server with `--users users.txt` in
+addition to `--tls-cert` and `--tls-key`. All clients must then provide
+`--username alice --password-file password-file` alongside `--tls-ca` and
+`--tls-server-name`. Authentication occurs before listing or transferring data
+and does not fall back to plaintext. Without `--users`, the server accepts
+unauthenticated connections; clients configured for authentication require an
+authenticated server.
+
+The examples allow five attempts per user per 60-second fixed window, including
+successful attempts; unknown names share one bucket. The limit is in-memory,
+resets on restart, and can be exhausted by someone who knows a username.
+These are sequential demonstrations with no per-user permissions or account
+management. Do not expose them to untrusted clients or networks.
+The password file and user database must be provisioned securely; the generator
+does not create or protect them automatically.
+
+Directory mode requires `ZARREQ05` server support; the server also accepts
+older uncompressed `ZARREQ01`, `ZARREQ02`, and `ZARREQ03` requests and
+compressed `ZARREQ04` requests without stream IDs. Current file-mode clients
+accept older uncompressed and `ZARFIL04` servers, but older clients cannot
+read the new `ZARFIL05` response. See the
 [protocol and limitations](./zarlib-developer-guide.md#tcp-streaming-example).
 
 ## Language-binding TCP examples
@@ -234,15 +335,16 @@ Throughput uses decimal Mbit/s and the complete timed interval:
 effective throughput = bytes * 8 / elapsed_seconds / 1,000,000
 ```
 
-The compressed figure uses transferred ZAR bytes; the uncompressed figure uses
-the size of the original regular-file contents. The latter is an effective
-content rate, **not** the number of uncompressed bits sent over the network.
+The archive figure uses the source ZAR size; the uncompressed figure uses the
+size of the original regular-file contents. Neither measures bytes on the wire,
+which include transport framing and may be reduced by transport compression.
 The reported elapsed time is rounded, so recalculating from it may differ
 slightly from the printed throughput.
 
 ## Supplied Linux 4.0.1 run
 
-This is one user-supplied run, not a statistical benchmark. The reference
+This is one user-supplied run of the earlier uncompressed file transport, not a
+statistical benchmark for the current transport. The reference
 extraction of `testdata/linux-4.0.1.zar` reported **2.89 s**. Both cases
 transferred **120,475,375 compressed bytes**, representing **550,572,641
 uncompressed regular-file bytes** (approximately 4.57 times as many bytes).
