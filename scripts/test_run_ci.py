@@ -17,7 +17,7 @@ class RunnerTests(unittest.TestCase):
         packages = {
             "zarlib-cli": "zarc",
             "zarlib-gui": "zarg",
-            "zcopy": "zcopy",
+            "apps/zcopy": "zcopy",
             "zarmcp": "zarmcp",
             "zarmount": "zarmount",
         }
@@ -452,7 +452,7 @@ class RunnerTests(unittest.TestCase):
                     "warnings",
                 ],
                 ["cargo", "test", "--workspace"],
-                ["cargo", "test", "--locked", "-p", "zcopy"],
+                ["cargo", "test", "--locked", "-p", "zarlib-zcopy"],
             ],
         )
         c_tests.assert_called_once_with("Windows")

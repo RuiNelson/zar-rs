@@ -6,7 +6,7 @@ members = [
     "pyzarlib",
     "czarlib",
     "cxxzarlib",
-    "zcopy",
+    "apps/zcopy",
     "wasizarlib",
     "zarmcp",
     "zarmount",

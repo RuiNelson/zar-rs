@@ -18,7 +18,7 @@ request guidance.
 - **[`zarg`](./zarlib-gui/README.md)** is the egui desktop archive manager.
 - **[`zarlib`](./zarlib/README.md)** is the reusable archive
   format and operations library.
-- **[`zcopy`](./zcopy/README.md)** copies file trees between machines over the
+- **[`zcopy`](./apps/zcopy/README.md)** copies file trees between machines over the
   network using compressed, optionally encrypted ZAR batches. It can update
   missing or newer files on the destination or save a complete packed archive.
 - **[`zarmcp`](./zarmcp/README.md)** provides local MCP tools for AI clients to
@@ -278,7 +278,7 @@ precautions.
   commits when a complete result is required.
 - `zcopy` is a one-way copy, not a mirror: it does not propagate deletions
   and compares whole-second modification times rather than file contents.
-  See its [README](./zcopy/README.md) for cache and concurrency details.
+  See its [README](./apps/zcopy/README.md) for cache and concurrency details.
 - Compression ratio depends on data and settings. Some 7z configurations
   produce smaller archives in the provided benchmarks.
 
@@ -571,7 +571,7 @@ and the [header format](./doc/zar-file-format.md#header-frame) for details.
    selects an earlier commit. Read the [limitations](#limitations) before
    relying on timestamp, symlink, device, or encrypted-history restoration.
 
-For off-machine transfer, see the [zcopy guide](./zcopy/README.md); unpack
+For off-machine transfer, see the [zcopy guide](./apps/zcopy/README.md); unpack
 mode is a one-way update, not a deletion-propagating mirror.
 
 ### Troubleshooting

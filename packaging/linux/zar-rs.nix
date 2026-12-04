@@ -22,7 +22,7 @@ rustPlatform.buildRustPackage {
       ../../zarlib
       ../../zarlib-cli
       ../../zarlib-gui
-      ../../zcopy
+      ../../apps/zcopy
       ../../zarmcp
       ../../zarmount
       ../../czarlib

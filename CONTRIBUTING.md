@@ -134,7 +134,7 @@ release assets, update the Scoop and Chocolatey checksums with
 | [`pyzarlib/README.md`](pyzarlib/README.md), [`czarlib/README.md`](czarlib/README.md), [`cxxzarlib/README.md`](cxxzarlib/README.md), [`gozarlib/README.md`](gozarlib/README.md), [`luazarlib/README.md`](luazarlib/README.md) | Python, C, C++, Go, and Lua bindings |
 | [`jzarlib-jni/README.md`](jzarlib-jni/README.md), [`jzarlib-ffm/README.md`](jzarlib-ffm/README.md), [`csharpzarlib/README.md`](csharpzarlib/README.md) | Java and C# bindings |
 | [`wasizarlib/README.md`](wasizarlib/README.md), [`wasizarlib/nodejs/README.md`](wasizarlib/nodejs/README.md) | WASI component and Node.js package |
-| [`zcopy/README.md`](zcopy/README.md) | Network copy tool |
+| [`apps/zcopy/README.md`](apps/zcopy/README.md) | Network copy tool |
 | [`zarmount/README.md`](zarmount/README.md) | Linux read-only FUSE mount |
 | [`packaging/README.md`](packaging/README.md) | Platform packaging |
 

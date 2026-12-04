@@ -1136,7 +1136,7 @@ def main(argv: list[str] | None = None) -> int:
         runner.run("cargo-test", lambda: command(["cargo", "test", "--workspace"]))
         runner.run(
             "zcopy-test",
-            lambda: command(["cargo", "test", "--locked", "-p", "zcopy"]),
+            lambda: command(["cargo", "test", "--locked", "-p", "zarlib-zcopy"]),
         )
         runner.run("czarlib", lambda: c_tests(system))
     else:

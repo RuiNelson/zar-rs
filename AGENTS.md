@@ -6,7 +6,7 @@ This repository contains the complete ZAR archiving and data transfer ecosystem 
 - **`zarlib`** (`zarlib/AGENTS.md`): Foundational archive engine. Framing, TOC, content deduplication, zstd compression, AEAD encryption (AES-256-GCM / ChaCha20-Poly1305), and public operations API.
 - **`zarc`** (`zarlib-cli/AGENTS.md`): High-performance command-line interface for creating, modifying, extracting, querying, and verifying archives.
 - **`zarg`** (`zarlib-gui/AGENTS.md`): Cross-platform GUI archive manager built on `eframe` (`egui`) with visual staging, history views, and standalone shell context actions (`--context extract-here`, `--context extract-to`, etc.).
-- **`zcopy`** (`zcopy/AGENTS.md`): Rapid TCP directory transfer and sync tool streaming ZAR pipelines (`zarlib-zcopy`).
+- **`zcopy`** (`apps/zcopy/AGENTS.md`): Rapid TCP directory transfer and sync tool streaming ZAR pipelines (`zarlib-zcopy`).
 - **`zarmcp`** (`zarmcp/AGENTS.md`): Model Context Protocol (MCP) stdio server exposing archive operations to AI agents.
 - **`zarmount`** (`zarmount/AGENTS.md`): Virtual filesystem driver mounting ZAR archives read-only (FUSE on Linux, ProjFS on Windows).
 
