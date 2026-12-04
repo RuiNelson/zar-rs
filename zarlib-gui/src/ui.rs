@@ -1201,6 +1201,7 @@ pub(super) struct ArchiveInfoUnlockPrompt {
 
 pub(super) struct OpenPasswordRow {
     pub(super) id: [u8; 4],
+    pub(super) name: Option<String>,
     pub(super) encrypted: bool,
     pub(super) password: String,
 }
@@ -2124,6 +2125,7 @@ impl ZargApp {
                                                     };
                                                     OpenPasswordRow {
                                                         id: commit.id,
+                                                        name: commit.name,
                                                         encrypted,
                                                         password,
                                                     }
@@ -5085,6 +5087,7 @@ impl ZargApp {
                                 let encrypted = commit.header_encrypted || commit.data_encrypted;
                                 OpenPasswordRow {
                                     id: commit.id,
+                                    name: commit.name,
                                     encrypted,
                                     password: if encrypted {
                                         remembered

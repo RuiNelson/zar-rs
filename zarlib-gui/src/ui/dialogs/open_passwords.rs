@@ -63,20 +63,41 @@ fn verify_unlock_passwords_with_overlay(
     result.map(|_| passwords).map_err(|error| error.to_string())
 }
 
-fn render_rows(ui: &mut egui::Ui, rows: &mut [OpenPasswordRow], busy: bool) -> egui::Response {
+fn render_rows(
+    ui: &mut egui::Ui,
+    rows: &mut [OpenPasswordRow],
+    busy: bool,
+    show_names: bool,
+) -> egui::Response {
+    let name_width = ((ui.available_width() - 150.0).max(0.0) * 0.4).min(140.0);
     egui::Grid::new("open-password-commits")
-        .num_columns(2)
+        .num_columns(if show_names { 3 } else { 2 })
         .spacing([16.0, 6.0])
         .show(ui, |ui| {
             for row in rows.iter_mut() {
                 ui.label(format!("Commit {:08x}", u32::from_le_bytes(row.id)));
-                if row.encrypted {
-                    ui.add_enabled(
-                        !busy,
-                        egui::TextEdit::singleline(&mut row.password)
-                            .password(true)
-                            .hint_text("Password"),
+                if show_names {
+                    let name = row.name.as_deref().unwrap_or_default();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(name_width, ui.spacing().interact_size.y),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(name_width);
+                            let response = ui.add(egui::Label::new(name).truncate());
+                            if !name.is_empty() {
+                                response.on_hover_text(name);
+                            }
+                        },
                     );
+                }
+                if row.encrypted {
+                    let mut edit = egui::TextEdit::singleline(&mut row.password)
+                        .password(true)
+                        .hint_text("Password");
+                    if show_names {
+                        edit = edit.desired_width(160.0);
+                    }
+                    ui.add_enabled(!busy, edit);
                 } else {
                     ui.weak("Not encrypted");
                 }
@@ -102,7 +123,7 @@ fn render_open_password_scroll_area(
     egui::ScrollArea::vertical()
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            if render_rows(ui, &mut dialog.rows, dialog.busy).clicked() {
+            if render_rows(ui, &mut dialog.rows, dialog.busy, true).clicked() {
                 dialog.copy_first_password();
             }
             if let Some(error) = &dialog.error {
@@ -128,7 +149,7 @@ impl ZargApp {
                 context,
                 viewport_id,
                 "Open encrypted archive",
-                [520.0, 220.0],
+                [550.0, 220.0],
                 true,
             ),
             |ui, _class| {
@@ -202,6 +223,7 @@ impl ZargApp {
                         let encrypted = commit.header_encrypted || commit.data_encrypted;
                         OpenPasswordRow {
                             id: commit.id,
+                            name: commit.name,
                             encrypted,
                             password: if encrypted {
                                 self.archive_passwords
@@ -308,7 +330,7 @@ impl ZargApp {
                     ui.label("Enter passwords for the commits to unlock. Leave a field empty to keep that commit locked.");
                     ui.add_space(8.0);
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        if render_rows(ui, &mut dialog.rows, dialog.busy).clicked() {
+                        if render_rows(ui, &mut dialog.rows, dialog.busy, false).clicked() {
                             dialog.copy_first_password();
                         }
                         if let Some(error) = &dialog.error {
@@ -463,7 +485,7 @@ impl ZargApp {
                             egui::ScrollArea::vertical()
                                 .max_height(80.0)
                                 .show(ui, |ui| {
-                                    if render_rows(ui, &mut state.rows, busy).clicked() {
+                                    if render_rows(ui, &mut state.rows, busy, false).clicked() {
                                         copy_first_password(&mut state.rows);
                                     }
                                 });
@@ -518,6 +540,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn open_password_names_share_a_column_without_moving_password_fields() {
+        fn collect_text(shape: &egui::Shape, texts: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push((text.galley.job.text.clone(), text.pos)),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let context = egui::Context::default();
+        let (answers, _) = mpsc::channel();
+        let mut dialog = OpenPasswordDialog {
+            rows: vec![
+                OpenPasswordRow {
+                    id: 1u32.to_le_bytes(),
+                    name: Some("short".to_owned()),
+                    encrypted: true,
+                    password: String::new(),
+                },
+                OpenPasswordRow {
+                    id: 2u32.to_le_bytes(),
+                    name: Some("a_much_longer_commit_name".to_owned()),
+                    encrypted: false,
+                    password: String::new(),
+                },
+                OpenPasswordRow {
+                    id: 3u32.to_le_bytes(),
+                    name: None,
+                    encrypted: true,
+                    password: String::new(),
+                },
+            ],
+            answers,
+            error: None,
+            busy: false,
+        };
+        for (width, zoom, dark) in [
+            (400.0, 1.0, false),
+            (700.0, 1.0, true),
+            (400.0, 2.0, true),
+            (700.0, 2.0, false),
+        ] {
+            context.set_zoom_factor(zoom);
+            context.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0));
+            for frame in 0..3 {
+                let output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        render_open_password_scroll_area(ui, &mut dialog);
+                    },
+                );
+                if frame == 2 {
+                    let mut texts = Vec::new();
+                    for shape in &output.shapes {
+                        collect_text(&shape.shape, &mut texts);
+                    }
+                    let position =
+                        |text: &str| texts.iter().find(|(value, _)| value == text).unwrap().1;
+                    let short = position("short");
+                    let long = position("a_much_longer_commit_name");
+                    let password = position("Password");
+                    let unencrypted = position("Not encrypted");
+                    assert!((short.x - long.x).abs() <= 1.0, "{short:?} {long:?}");
+                    assert!(short.x > position("Commit 00000001").x);
+                    assert!(password.x > short.x);
+                    assert!(
+                        (password.x - unencrypted.x).abs() <= 8.0,
+                        "{password:?} {unencrypted:?}"
+                    );
+                }
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
     fn open_password_scrollbar_aligns_with_dialog_edge() {
         let context = egui::Context::default();
         context.all_styles_mut(|style| style.animation_time = 0.0);
@@ -526,6 +636,7 @@ mod tests {
             rows: (0..20u32)
                 .map(|id| OpenPasswordRow {
                     id: id.to_le_bytes(),
+                    name: None,
                     encrypted: id == 0,
                     password: String::new(),
                 })
@@ -685,16 +796,19 @@ mod tests {
             rows: vec![
                 OpenPasswordRow {
                     id: 1u32.to_le_bytes(),
+                    name: None,
                     encrypted: false,
                     password: String::new(),
                 },
                 OpenPasswordRow {
                     id: 2u32.to_le_bytes(),
+                    name: None,
                     encrypted: true,
                     password: String::new(),
                 },
                 OpenPasswordRow {
                     id: 3u32.to_le_bytes(),
+                    name: None,
                     encrypted: true,
                     password: "other".to_owned(),
                 },
@@ -719,7 +833,7 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        response = Some(render_rows(ui, &mut dialog.rows, dialog.busy));
+                        response = Some(render_rows(ui, &mut dialog.rows, dialog.busy, false));
                         if response.as_ref().is_some_and(egui::Response::clicked) {
                             dialog.copy_first_password();
                         }
