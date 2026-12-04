@@ -10,6 +10,8 @@ members = [
     "wasizarlib",
     "zarmcp",
     "zarmount",
+    "apps/zarserver",
+    "apps/zarclient",
 ]
 exclude = ["vendor/eframe"]
 resolver = "3"
