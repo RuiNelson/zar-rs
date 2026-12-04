@@ -723,6 +723,119 @@ fn streaming_creation_rejects_bad_inputs_and_reader_failures() {
 }
 
 #[test]
+fn streaming_creation_validates_explicit_entry_metadata() {
+    let path = ArchivePath::new("empty").unwrap();
+    let metadata = crate::EntryMetadata {
+        path: path.clone(),
+        platform: "test".into(),
+        owner: None,
+        group: None,
+        permissions: Some(0o700),
+        modified_unix_millis: Some(42),
+        created_unix_millis: None,
+        accessed_unix_millis: None,
+    };
+    let mut archive = std::io::Cursor::new(Vec::new());
+    assert!(
+        create_archive_from_readers_with_metadata(
+            &mut archive,
+            &mut [],
+            &[],
+            std::slice::from_ref(&metadata),
+            EncodingOptions::default(),
+            None
+        )
+        .is_err()
+    );
+    assert!(archive.get_ref().is_empty());
+    assert!(
+        create_archive_from_readers_with_metadata(
+            &mut archive,
+            &mut [],
+            std::slice::from_ref(&path),
+            &[metadata.clone(), metadata.clone()],
+            EncodingOptions::default(),
+            None
+        )
+        .is_err()
+    );
+    assert!(archive.get_ref().is_empty());
+    create_archive_from_readers_with_metadata(
+        &mut archive,
+        &mut [],
+        std::slice::from_ref(&path),
+        std::slice::from_ref(&metadata),
+        EncodingOptions::default(),
+        None,
+    )
+    .unwrap();
+    let offset = u64::from_le_bytes(archive.get_ref()[4..12].try_into().unwrap());
+    archive.set_position(offset);
+    let frame = crate::HeaderFrame::read_from(&mut archive, 4 * 1024 * 1024).unwrap();
+    let header =
+        crate::LogicalHeader::decode(&frame.uncompressed(4 * 1024 * 1024).unwrap()).unwrap();
+    assert_eq!(header.entry_metadata, [metadata]);
+    assert!(header.changes.iter().any(
+        |change| matches!(change, crate::TocChange::PutDirectory { path: entry } if entry == &path)
+    ));
+}
+
+#[test]
+fn streaming_creation_preserves_links_and_rejects_invalid_entries() {
+    let path = ArchivePath::new("link").unwrap();
+    let link = crate::TocChange::PutSymlink {
+        path: path.clone(),
+        target: "file".into(),
+    };
+    let mut archive = std::io::Cursor::new(Vec::new());
+    assert!(
+        create_archive_from_readers_with_entries(
+            &mut archive,
+            &mut [],
+            &[link.clone(), link.clone()],
+            &[],
+            EncodingOptions::default(),
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        create_archive_from_readers_with_entries(
+            &mut archive,
+            &mut [],
+            &[crate::TocChange::RemoveFile { path: path.clone() }],
+            &[],
+            EncodingOptions::default(),
+            None
+        )
+        .is_err()
+    );
+    assert!(archive.get_ref().is_empty());
+    create_archive_from_readers_with_entries(
+        &mut archive,
+        &mut [],
+        &[link],
+        &[],
+        EncodingOptions::default(),
+        None,
+    )
+    .unwrap();
+    archive.set_position(0);
+    let toc = list_archive_reader_with_selection(
+        &mut archive,
+        CommitSelection::default(),
+        &PasswordSet::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        toc.get(&path),
+        Some(&TocEntry::Symlink {
+            target: "file".into()
+        })
+    );
+}
+
+#[test]
 fn interruptible_copy_propagates_disk_full_after_partial_write() {
     use std::io::{self, Write};
 
@@ -1656,6 +1769,72 @@ fn rename_archive_entry_preserves_data_and_history() {
             .unwrap()
             .get(&old)
             .is_some()
+    );
+}
+
+#[test]
+fn bounded_in_memory_rename_preserves_metadata_data_and_history() {
+    let fixture = Fixture::new();
+    let original = std::fs::read(&fixture.archive).unwrap();
+    let source = ArchivePath::new("input").unwrap();
+    let destination = ArchivePath::new("moved").unwrap();
+    let old = ArchivePath::new("input/a.txt").unwrap();
+    let new = ArchivePath::new("moved/a.txt").unwrap();
+    let limits = ArchiveListingLimits {
+        validation: crate::CommitValidationLimits::default(),
+        max_commits: 10,
+        max_total_header_size: 4 * 1024 * 1024,
+    };
+    let (_, original_details) = list_archive_with_details(fixture.archive(), None, None).unwrap();
+    let updated = rename_archive_entries_from_bytes_with_limits(
+        &original,
+        &[(source.clone(), destination.clone())],
+        limits,
+        1024 * 1024,
+    )
+    .unwrap();
+    let updated_path = fixture.dir.path().join("renamed-memory.zar");
+    std::fs::write(&updated_path, &updated).unwrap();
+    let updated_path = updated_path.to_str().unwrap();
+    let (toc, details) = list_archive_with_details(updated_path, None, None).unwrap();
+    assert!(toc.get(&old).is_none());
+    assert!(toc.get(&new).is_some());
+    assert_eq!(
+        original_details[&old].modified_unix_millis,
+        details[&new].modified_unix_millis
+    );
+    let output = fixture.dir.path().join("memory-rename-output");
+    extract_single_file(updated_path, new.as_str(), &output, &PasswordSet::default()).unwrap();
+    assert_eq!(std::fs::read(output).unwrap(), b"alpha content");
+    remove_commits(updated_path, 1).unwrap();
+    assert!(
+        list_archive(updated_path, None, None)
+            .unwrap()
+            .get(&old)
+            .is_some()
+    );
+    for paths in [
+        vec![(source.clone(), ArchivePath::new("input/nested").unwrap())],
+        vec![(old.clone(), ArchivePath::new("input/nested/b.txt").unwrap())],
+        vec![(ArchivePath::new("missing").unwrap(), destination.clone())],
+        vec![
+            (old.clone(), destination.clone()),
+            (old.clone(), new.clone()),
+        ],
+    ] {
+        assert!(
+            rename_archive_entries_from_bytes_with_limits(&original, &paths, limits, 1024 * 1024)
+                .is_err()
+        );
+    }
+    assert!(
+        rename_archive_entries_from_bytes_with_limits(
+            &original,
+            &[(source, destination)],
+            limits,
+            original.len() as u64,
+        )
+        .is_err()
     );
 }
 

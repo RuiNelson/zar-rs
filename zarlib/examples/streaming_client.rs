@@ -11,12 +11,15 @@ use clap::Parser;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use zarlib::ArchivePath;
 use zarlib::operations::{
-    EncodingOptions, ExistingPolicy, PasswordSet, StreamInput, create_archive_from_readers,
-    create_extraction_file, extract_single_file_to_writer,
+    CompressedStream, EncodingOptions, ExistingPolicy, PasswordSet, StreamInput,
+    create_archive_from_readers, create_extraction_file, extract_single_file_to_writer,
 };
+use zarlib::tls as streaming_tls;
 
 mod streaming_protocol;
 use streaming_protocol as protocol;
+#[allow(dead_code)]
+pub(crate) mod streaming_auth;
 
 #[derive(Debug, Parser)]
 #[command(about = "Request files from a directory of ZAR archives")]
@@ -39,6 +42,66 @@ pub(crate) struct Args {
     force: bool,
     #[arg(long)]
     no_progress: bool,
+    #[arg(
+        long,
+        requires = "tls_server_name",
+        help = "PEM trusted CA certificate"
+    )]
+    tls_ca: Option<std::path::PathBuf>,
+    #[arg(
+        long,
+        requires = "tls_ca",
+        help = "Expected TLS server DNS name or IP address"
+    )]
+    tls_server_name: Option<String>,
+    #[command(flatten)]
+    auth: streaming_auth::ClientArgs,
+}
+
+#[derive(Debug, Parser)]
+pub(crate) struct LegacyArgs {
+    address: String,
+    archive_path: PathBuf,
+    entry: String,
+    #[arg(long, requires = "tls_server_name")]
+    tls_ca: Option<PathBuf>,
+    #[arg(long, requires = "tls_ca")]
+    tls_server_name: Option<String>,
+    #[command(flatten)]
+    auth: streaming_auth::ClientArgs,
+}
+
+pub(crate) fn connect(
+    address: &str,
+    ca: Option<&Path>,
+    server_name: Option<&str>,
+    auth: &streaming_auth::ClientArgs,
+) -> Result<streaming_tls::Connection, Box<dyn Error>> {
+    let tls = match (ca, server_name) {
+        (Some(ca), Some(name)) => Some((streaming_tls::client_config(ca)?, name)),
+        (None, None) => None,
+        _ => return Err("TLS CA and server name must be provided together".into()),
+    };
+    let credentials = match (&auth.username, &auth.password_file) {
+        (Some(username), Some(path)) if tls.is_some() => Some((
+            username,
+            streaming_auth::read_password(path).map_err(|error| error as Box<dyn Error>)?,
+        )),
+        (None, None) => None,
+        _ => return Err("authentication requires username, password file and TLS".into()),
+    };
+    let socket = TcpStream::connect(address)?;
+    socket.set_read_timeout(Some(Duration::from_secs(60)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(60)))?;
+    let mut connection = match tls {
+        Some((config, name)) => streaming_tls::client(socket, config, name)?,
+        None => streaming_tls::Connection::plain(socket),
+    };
+    if let Some((username, password)) = credentials {
+        streaming_auth::authenticate_client(&mut connection, username, &password)
+            .map_err(|error| error as Box<dyn Error>)?;
+    }
+    Ok(connection)
 }
 
 fn read_status(socket: &mut impl Read) -> Result<(), Box<dyn Error>> {
@@ -54,17 +117,18 @@ fn read_status(socket: &mut impl Read) -> Result<(), Box<dyn Error>> {
 pub(crate) fn request_archives(
     socket: &mut (impl Read + Write),
 ) -> Result<Vec<String>, Box<dyn Error>> {
-    socket.write_all(protocol::MAGIC_STREAMING)?;
-    protocol::write_text(socket, "")?;
-    protocol::write_u32(socket, 0)?;
+    socket.write_all(protocol::MAGIC_COMPRESSED)?;
+    let mut socket = CompressedStream::new(socket);
+    protocol::write_text(&mut socket, "")?;
+    protocol::write_u32(&mut socket, 0)?;
     socket.flush()?;
-    read_status(socket)?;
-    let count = protocol::read_u32(socket)? as usize;
+    read_status(&mut socket)?;
+    let count = protocol::read_u32(&mut socket)? as usize;
     if count > protocol::MAX_FILES {
         return Err("invalid number of archives in server response".into());
     }
     (0..count)
-        .map(|_| protocol::read_text(socket).map_err(Into::into))
+        .map(|_| protocol::read_text(&mut socket).map_err(Into::into))
         .collect()
 }
 
@@ -86,16 +150,17 @@ pub(crate) fn request_files(
     {
         return Err("archive name or pattern is too long".into());
     }
-    socket.write_all(protocol::MAGIC_STREAMING)?;
-    protocol::write_text(socket, archive)?;
-    protocol::write_u32(socket, patterns.len() as u32)?;
+    socket.write_all(protocol::MAGIC_COMPRESSED)?;
+    let mut socket = CompressedStream::new(socket);
+    protocol::write_text(&mut socket, archive)?;
+    protocol::write_u32(&mut socket, patterns.len() as u32)?;
     for pattern in patterns {
-        protocol::write_text(socket, pattern)?;
+        protocol::write_text(&mut socket, pattern)?;
     }
     socket.flush()?;
 
-    read_status(socket)?;
-    let count = protocol::read_u32(socket)? as usize;
+    read_status(&mut socket)?;
+    let count = protocol::read_u32(&mut socket)? as usize;
     if !(1..=protocol::MAX_FILES).contains(&count) {
         return Err("invalid number of files in server response".into());
     }
@@ -113,8 +178,8 @@ pub(crate) fn request_files(
     let mut received = std::collections::BTreeSet::new();
     let mut declared_bytes = 0_u64;
     for _ in 0..count {
-        read_status(socket)?;
-        let path = ArchivePath::new(protocol::read_text(socket)?)?;
+        read_status(&mut socket)?;
+        let path = ArchivePath::new(protocol::read_text(&mut socket)?)?;
         if !received.insert(path.clone()) {
             return Err(format!("duplicate output path: {path}").into());
         }
@@ -167,7 +232,7 @@ pub(crate) fn request_files(
             ExistingPolicy::Error
         };
         let mut file = create_extraction_file(output, &target, policy)?;
-        let mut input = socket.take(size);
+        let mut input = Read::by_ref(&mut socket).take(size);
         let mut buffer = [0; 64 * 1024];
         while input.limit() != 0 {
             let read = input.read(&mut buffer)?;
@@ -192,15 +257,26 @@ pub(crate) fn request_files(
 
 fn main() -> Result<(), Box<dyn Error>> {
     let raw: Vec<OsString> = env::args_os().collect();
-    if raw.len() == 4
-        && raw[1..]
-            .iter()
-            .all(|arg| !arg.to_string_lossy().starts_with('-'))
+    let legacy_args = LegacyArgs::try_parse_from(&raw);
+    if legacy_args.is_ok()
+        || (raw.len() >= 4
+            && raw[1..4]
+                .iter()
+                .all(|arg| !arg.to_string_lossy().starts_with('-')))
     {
-        return legacy(&raw[1..]);
+        let stdout = io::stdout();
+        return legacy(
+            legacy_args.unwrap_or_else(|error| error.exit()),
+            &mut stdout.lock(),
+        );
     }
     let args = Args::parse_from(raw);
-    let mut socket = TcpStream::connect(&args.address)?;
+    let mut socket = connect(
+        &args.address,
+        args.tls_ca.as_deref(),
+        args.tls_server_name.as_deref(),
+        &args.auth,
+    )?;
     if args.list {
         let stdout = io::stdout();
         let mut output = stdout.lock();
@@ -246,27 +322,40 @@ fn make_progress() -> ProgressBar {
     bar
 }
 
-fn legacy(args: &[OsString]) -> Result<(), Box<dyn Error>> {
-    let address = &args[0];
-    let archive_path = &args[1];
-    let entry = &args[2];
-    let address = address.to_str().ok_or("address must be valid UTF-8")?;
-    let entry = entry.to_str().ok_or("archive entry must be valid UTF-8")?;
-
-    let mut socket = TcpStream::connect(address)?;
+pub(crate) fn legacy(args: LegacyArgs, output: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    let mut socket = connect(
+        &args.address,
+        args.tls_ca.as_deref(),
+        args.tls_server_name.as_deref(),
+        &args.auth,
+    )?;
     let mut size = [0_u8; 8];
     socket.read_exact(&mut size)?;
+    let mut compressed;
+    let input: &mut dyn Read = if &size == protocol::MAGIC_FILE_COMPRESSED
+        || &size == protocol::MAGIC_FILE_COMPRESSED_LEGACY
+    {
+        compressed = if &size == protocol::MAGIC_FILE_COMPRESSED {
+            CompressedStream::new(&mut socket)
+        } else {
+            CompressedStream::new_legacy(&mut socket)
+        };
+        compressed.read_exact(&mut size)?;
+        &mut compressed
+    } else {
+        &mut socket
+    };
     let size = u64::from_be_bytes(size);
-    let mut input = socket.take(size);
+    let mut input = input.take(size);
     let mut archive = OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
-        .open(archive_path)?;
+        .open(&args.archive_path)?;
     create_archive_from_readers(
         &mut archive,
         &mut [StreamInput {
-            path: entry,
+            path: &args.entry,
             reader: &mut input,
         }],
         EncodingOptions::default(),
@@ -277,12 +366,10 @@ fn legacy(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     }
     archive.flush()?;
 
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
     extract_single_file_to_writer(
         &mut archive,
-        entry,
-        &mut output,
+        &args.entry,
+        output,
         &PasswordSet::default(),
         None,
     )?;
@@ -293,6 +380,48 @@ fn legacy(args: &[OsString]) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_tls_options_must_be_paired() {
+        assert!(
+            LegacyArgs::try_parse_from([
+                "client",
+                "localhost:8081",
+                "out.zar",
+                "file",
+                "--tls-ca",
+                "ca.pem",
+                "--tls-server-name",
+                "localhost"
+            ])
+            .is_ok()
+        );
+        assert!(
+            LegacyArgs::try_parse_from([
+                "client",
+                "localhost:8081",
+                "out.zar",
+                "file",
+                "--tls-ca",
+                "ca.pem"
+            ])
+            .is_err()
+        );
+        assert!(
+            LegacyArgs::try_parse_from([
+                "client",
+                "localhost:8081",
+                "out.zar",
+                "file",
+                "--tls-server-name",
+                "localhost"
+            ])
+            .is_err()
+        );
+        assert!(
+            LegacyArgs::try_parse_from(["client", "localhost:8081", "out.zar", "file"]).is_ok()
+        );
+    }
 
     #[test]
     fn parses_selection_flags_and_defaults() {
@@ -347,6 +476,20 @@ mod tests {
                 "--select",
             ],
             vec!["streaming_client", "--list"],
+            vec![
+                "streaming_client",
+                "localhost:8081",
+                "--list",
+                "--tls-ca",
+                "ca.pem",
+            ],
+            vec![
+                "streaming_client",
+                "localhost:8081",
+                "--list",
+                "--tls-server-name",
+                "localhost",
+            ],
         ] {
             assert!(Args::try_parse_from(args).is_err());
         }

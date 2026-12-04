@@ -92,6 +92,36 @@ fn rename_entries_in_archives(
     for path in base.into_iter().chain(std::iter::once(archive)) {
         read_rename_state(path, passwords, &mut toc, &mut metadata)?;
     }
+    let (changes, moved_metadata) = build_rename_changes(&toc, &mut metadata, paths)?;
+    let archive_path = Path::new(archive);
+    let reusable_tail = find_reusable_empty_tail(archive_path, passwords)?;
+    let commit_id = match reusable_tail {
+        Some(tail) => {
+            toc.forget_empty_commit(tail.commit_id)?;
+            tail.commit_id
+        }
+        None => next_commit_id(archive_path)?,
+    };
+    toc.apply_archive_commit(commit_id, &changes)?;
+    let header = LogicalHeader::new(changes)
+        .with_entry_metadata(moved_metadata)
+        .with_metadata(commit_metadata(None)?)
+        .encode()?;
+    append_header_only_commit_with_id_and_encryption(
+        archive_path,
+        &header,
+        commit_id,
+        true,
+        encryption,
+        passwords,
+    )
+}
+
+fn build_rename_changes(
+    toc: &Toc,
+    metadata: &mut BTreeMap<ArchivePath, EntryMetadata>,
+    paths: &[(ArchivePath, ArchivePath)],
+) -> Result<(Vec<TocChange>, Vec<EntryMetadata>), Box<dyn std::error::Error>> {
     let mut changes = Vec::new();
     let mut moved = Vec::new();
     let mut originals = HashSet::new();
@@ -189,28 +219,7 @@ fn rename_entries_in_archives(
         }
         changes.push(change);
     }
-    let archive_path = Path::new(archive);
-    let reusable_tail = find_reusable_empty_tail(archive_path, passwords)?;
-    let commit_id = match reusable_tail {
-        Some(tail) => {
-            toc.forget_empty_commit(tail.commit_id)?;
-            tail.commit_id
-        }
-        None => next_commit_id(archive_path)?,
-    };
-    toc.apply_archive_commit(commit_id, &changes)?;
-    let header = LogicalHeader::new(changes)
-        .with_entry_metadata(moved_metadata)
-        .with_metadata(commit_metadata(None)?)
-        .encode()?;
-    append_header_only_commit_with_id_and_encryption(
-        archive_path,
-        &header,
-        commit_id,
-        true,
-        encryption,
-        passwords,
-    )
+    Ok((changes, moved_metadata))
 }
 
 fn read_rename_state(
@@ -220,16 +229,32 @@ fn read_rename_state(
     metadata: &mut BTreeMap<ArchivePath, EntryMetadata>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut file = File::open(archive)?;
-    let limits = CommitValidationLimits::default();
-    let mut offset = read_first_header_offset(&mut file)?;
+    read_rename_state_from_reader(
+        &mut file,
+        passwords,
+        toc,
+        metadata,
+        CommitValidationLimits::default(),
+    )
+}
+
+fn read_rename_state_from_reader(
+    file: &mut (impl Read + Seek),
+    passwords: &PasswordSet,
+    toc: &mut Toc,
+    metadata: &mut BTreeMap<ArchivePath, EntryMetadata>,
+    limits: CommitValidationLimits,
+) -> Result<(), Box<dyn std::error::Error>> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut offset = read_first_header_offset_from_reader(file)?;
     let mut offsets = HashSet::new();
     while offset != 0 {
         if !offsets.insert(offset) {
             return Err("archive commit chain contains a cycle".into());
         }
-        let (commit, _, next) = read_commit_at_offset(&mut file, offset, limits)?;
+        let (commit, _, next) = read_commit_at_offset_from_reader(file, offset, limits)?;
         file.seek(SeekFrom::Start(offset))?;
-        let (validated, key) = read_header_with_passwords(&mut file, limits, passwords)?;
+        let (validated, key) = read_header_with_passwords_from_reader(file, limits, passwords)?;
         if validated.encryption.is_data_encrypted() && key.is_none() {
             return Err("renaming entries requires passwords for all encrypted commits".into());
         }
@@ -288,6 +313,293 @@ pub fn remove_archive_entries_with_progress(
         None,
         &PasswordSet::default(),
     )
+}
+
+/// Builds an unencrypted removal commit on a bounded in-memory archive snapshot.
+///
+/// The returned archive retains the existing history. Encrypted archives and
+/// outputs exceeding `max_archive_bytes` are rejected.
+pub fn remove_archive_entries_from_bytes_with_limits(
+    bytes: &[u8],
+    paths: &[ArchivePath],
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    remove_archive_entries_from_bytes_with_passwords_and_limits(
+        bytes,
+        paths,
+        &PasswordSet::default(),
+        None,
+        limits,
+        max_archive_bytes,
+        super::PasswordWorkLimits {
+            max_memory_kib: 0,
+            max_iterations: 0,
+            max_parallelism: 0,
+            max_total_kib_iterations: 0,
+        },
+    )
+}
+
+/// Builds a bounded removal commit with passwords for the existing history.
+/// Encrypted history requires an explicitly encrypted new commit.
+pub fn remove_archive_entries_from_bytes_with_passwords_and_limits(
+    bytes: &[u8],
+    paths: &[ArchivePath],
+    passwords: &PasswordSet,
+    encryption: Option<(&[u8], ContentAead, EncryptionScope)>,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+    password_work: super::PasswordWorkLimits,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if bytes.len() as u64 > max_archive_bytes || paths.is_empty() {
+        return Err("invalid archive size or empty removal".into());
+    }
+    let mut reader = std::io::Cursor::new(bytes);
+    super::validate_archive_password_work(
+        &mut reader,
+        limits.validation,
+        limits.max_commits,
+        password_work,
+    )?;
+    reader.set_position(0);
+    let mut toc = super::list_archive_reader_with_selection_and_limits(
+        &mut reader,
+        super::CommitSelection::default(),
+        passwords,
+        limits,
+    )?;
+    let mut changes = Vec::with_capacity(paths.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for path in paths {
+        push_unique_path(path.clone(), &mut seen)?;
+        let change = match toc.get(path) {
+            Some(TocEntry::Directory) => TocChange::RemoveDirectory { path: path.clone() },
+            Some(_) => TocChange::RemoveFile { path: path.clone() },
+            None => return Err(format!("path not found in archive: {path}").into()),
+        };
+        toc.apply_commit(std::slice::from_ref(&change))?;
+        changes.push(change);
+    }
+    let logical = LogicalHeader::new(changes).with_metadata(commit_metadata(None)?);
+    append_header_to_bytes_with_passwords_and_limits(
+        bytes,
+        logical,
+        passwords,
+        encryption,
+        limits,
+        max_archive_bytes,
+    )
+}
+
+/// Builds an unencrypted rename commit on a bounded in-memory archive snapshot.
+///
+/// Existing history and entry metadata are retained. Encrypted archives and
+/// outputs exceeding `max_archive_bytes` are rejected.
+pub fn rename_archive_entries_from_bytes_with_limits(
+    bytes: &[u8],
+    paths: &[(ArchivePath, ArchivePath)],
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    rename_archive_entries_from_bytes_with_passwords_and_limits(
+        bytes,
+        paths,
+        &PasswordSet::default(),
+        None,
+        limits,
+        max_archive_bytes,
+        super::PasswordWorkLimits {
+            max_memory_kib: 0,
+            max_iterations: 0,
+            max_parallelism: 0,
+            max_total_kib_iterations: 0,
+        },
+    )
+}
+
+/// Builds a bounded rename commit with passwords for the existing history.
+/// Encrypted history requires an explicitly encrypted new commit.
+pub fn rename_archive_entries_from_bytes_with_passwords_and_limits(
+    bytes: &[u8],
+    paths: &[(ArchivePath, ArchivePath)],
+    passwords: &PasswordSet,
+    encryption: Option<(&[u8], ContentAead, EncryptionScope)>,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+    password_work: super::PasswordWorkLimits,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if bytes.len() as u64 > max_archive_bytes || paths.is_empty() {
+        return Err("invalid archive size or empty rename".into());
+    }
+    let mut reader = std::io::Cursor::new(bytes);
+    super::validate_archive_password_work(
+        &mut reader,
+        limits.validation,
+        limits.max_commits,
+        password_work,
+    )?;
+    reader.set_position(0);
+    super::list_archive_reader_with_selection_and_limits(
+        &mut reader,
+        super::CommitSelection::default(),
+        passwords,
+        limits,
+    )?;
+    let mut toc = Toc::default();
+    let mut metadata = BTreeMap::new();
+    read_rename_state_from_reader(
+        &mut reader,
+        passwords,
+        &mut toc,
+        &mut metadata,
+        limits.validation,
+    )?;
+    let (changes, moved_metadata) = build_rename_changes(&toc, &mut metadata, paths)?;
+    let logical = LogicalHeader::new(changes)
+        .with_entry_metadata(moved_metadata)
+        .with_metadata(commit_metadata(None)?);
+    append_header_to_bytes_with_passwords_and_limits(
+        bytes,
+        logical,
+        passwords,
+        encryption,
+        limits,
+        max_archive_bytes,
+    )
+}
+
+pub(super) fn append_header_to_bytes_with_limits(
+    bytes: &[u8],
+    logical: LogicalHeader,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    append_header_to_bytes_with_passwords_and_limits(
+        bytes,
+        logical,
+        &PasswordSet::default(),
+        None,
+        limits,
+        max_archive_bytes,
+    )
+}
+
+pub(super) fn append_header_to_bytes_with_passwords_and_limits(
+    bytes: &[u8],
+    logical: LogicalHeader,
+    passwords: &PasswordSet,
+    encryption: Option<(&[u8], ContentAead, EncryptionScope)>,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut reader = std::io::Cursor::new(bytes);
+    reader.set_position(0);
+    let mut offset = read_first_header_offset_from_reader(&mut reader)?;
+    let mut highest = 0u32;
+    let mut count = 0usize;
+    let mut link_position = 4;
+    while offset != 0 {
+        let (header, data_start, next) =
+            read_commit_at_offset_from_reader(&mut reader, offset, limits.validation)?;
+        reader.set_position(offset);
+        let (validated, key) =
+            read_header_with_passwords_from_reader(&mut reader, limits.validation, passwords)?;
+        if validated.encryption.is_header_encrypted() || validated.encryption.is_data_encrypted() {
+            if key.is_none() {
+                return Err("password required for encrypted commit".into());
+            }
+            if !encryption.is_some_and(|(_, _, scope)| {
+                matches!(
+                    scope,
+                    EncryptionScope::Header | EncryptionScope::HeaderAndData
+                )
+            }) {
+                return Err("encrypted history requires an encrypted new header".into());
+            }
+        }
+        highest = highest.max(u32::from_le_bytes(header.commit_id));
+        count += 1;
+        link_position = data_start
+            .checked_sub(HEADER_OFFSET_SIZE)
+            .ok_or("invalid commit link")?;
+        offset = next;
+    }
+    if count >= limits.max_commits {
+        return Err("commit limit exceeded".into());
+    }
+    let commit_id = highest
+        .checked_add(1)
+        .ok_or("commit ID counter exhausted")?
+        .to_le_bytes();
+    let logical = Zeroizing::new(logical.encode()?);
+    let (descriptor, key) = if let Some((password, algorithm, scope)) = encryption {
+        let key = Zeroizing::new(generate_dek()?);
+        let descriptor = EncryptionDescriptor::Password {
+            scope,
+            algorithm,
+            nonce: generate_nonce()?,
+            key_wrap: wrap_dek_with_password(password, &key, algorithm, 65_536, 3, 1)?,
+        }
+        .encode()?;
+        (descriptor, Some(key))
+    } else {
+        (crate::UNENCRYPTED_DESCRIPTOR.to_vec(), None)
+    };
+    let build_header = |commit_header| -> Result<HeaderFrame, Box<dyn std::error::Error>> {
+        if encryption.is_some_and(|(_, _, scope)| {
+            matches!(
+                scope,
+                EncryptionScope::Header | EncryptionScope::HeaderAndData
+            )
+        }) {
+            Ok(HeaderFrame::from_uncompressed_encrypted(
+                commit_header,
+                &logical,
+                descriptor.clone(),
+                3,
+                key.as_deref().ok_or("missing encryption key")?,
+            )?)
+        } else {
+            Ok(HeaderFrame::from_uncompressed(
+                commit_header,
+                &logical,
+                descriptor.clone(),
+                3,
+            )?)
+        }
+    };
+    let temporary = CommitHeader::new(0, commit_id, 0, 0)?;
+    let staged = build_header(temporary)?;
+    let size = u32::try_from(staged.encoded_size()?)?;
+    let header = build_header(CommitHeader::new(0, commit_id, 0, size)?)?;
+    let final_size = (bytes.len() as u64)
+        .checked_add(16)
+        .and_then(|size| size.checked_add(header.encoded_size().ok()? as u64))
+        .ok_or("archive size overflow")?;
+    if final_size > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    let mut output = std::io::Cursor::new(bytes.to_vec());
+    output.seek(SeekFrom::End(0))?;
+    output.write_all(&0u64.to_le_bytes())?;
+    let header_offset = output.position();
+    header.write_to(&mut output)?;
+    output.write_all(&header_offset.to_le_bytes())?;
+    output.seek(SeekFrom::Start(link_position))?;
+    output.write_all(&header_offset.to_le_bytes())?;
+    output.set_position(0);
+    let mut output_passwords = passwords.clone();
+    if let Some((password, _, _)) = encryption {
+        output_passwords.insert_for_commit(commit_id, password.to_vec());
+    }
+    super::list_archive_reader_with_selection_and_limits(
+        &mut output,
+        super::CommitSelection::default(),
+        &output_passwords,
+        limits,
+    )?;
+    Ok(output.into_inner())
 }
 
 /// Removes entries and optionally encrypts the resulting header-only commit.

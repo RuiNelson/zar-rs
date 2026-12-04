@@ -107,6 +107,76 @@ pub fn update_custom_metadata(
     update_custom_metadata_with_current(archive, set, remove, &current)
 }
 
+/// Builds an unencrypted custom metadata update on a bounded archive snapshot.
+///
+/// Existing history is retained. Encrypted archives and outputs exceeding
+/// `max_archive_bytes` are rejected.
+pub fn update_custom_metadata_from_bytes_with_limits(
+    bytes: &[u8],
+    set: &[(String, MetadataType)],
+    remove: &[String],
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if bytes.len() as u64 > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    let current = super::read_selected_custom_metadata_from_reader_with_limits(
+        &mut std::io::Cursor::new(bytes),
+        super::CommitSelection::default(),
+        &PasswordSet::default(),
+        limits,
+    )?;
+    let metadata = build_custom_metadata_update(set, remove, &current)?;
+    let logical = LogicalHeader::new(Vec::new()).with_metadata(metadata);
+    super::remove::append_header_to_bytes_with_limits(bytes, logical, limits, max_archive_bytes)
+}
+
+/// Builds a bounded metadata update using passwords for the existing history.
+/// Encrypted history requires an explicitly encrypted new commit.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches the bounded mutation APIs"
+)]
+pub fn update_custom_metadata_from_bytes_with_passwords_and_limits(
+    bytes: &[u8],
+    set: &[(String, MetadataType)],
+    remove: &[String],
+    passwords: &PasswordSet,
+    encryption: Option<(&[u8], crate::ContentAead, crate::EncryptionScope)>,
+    limits: super::ArchiveListingLimits,
+    max_archive_bytes: u64,
+    password_work: super::PasswordWorkLimits,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if bytes.len() as u64 > max_archive_bytes {
+        return Err("archive size limit exceeded".into());
+    }
+    let mut reader = std::io::Cursor::new(bytes);
+    super::validate_archive_password_work(
+        &mut reader,
+        limits.validation,
+        limits.max_commits,
+        password_work,
+    )?;
+    reader.set_position(0);
+    let current = super::read_selected_custom_metadata_from_reader_with_limits(
+        &mut reader,
+        super::CommitSelection::default(),
+        passwords,
+        limits,
+    )?;
+    let metadata = build_custom_metadata_update(set, remove, &current)?;
+    let logical = LogicalHeader::new(Vec::new()).with_metadata(metadata);
+    super::remove::append_header_to_bytes_with_passwords_and_limits(
+        bytes,
+        logical,
+        passwords,
+        encryption,
+        limits,
+        max_archive_bytes,
+    )
+}
+
 /// Appends a metadata change to an overlay, validating against the combined state.
 pub fn update_overlay_custom_metadata(
     base: &str,
@@ -125,11 +195,23 @@ fn update_custom_metadata_with_current(
     remove: &[String],
     current: &BTreeMap<String, MetadataType>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let archive_path = Path::new(archive);
+    ensure_archive_unencrypted(archive_path)?;
+    let header_metadata = build_custom_metadata_update(set, remove, current)?;
+    let header_bytes = LogicalHeader::new(Vec::new())
+        .with_metadata(header_metadata)
+        .encode()?;
+    append_header_only_commit(archive_path, &header_bytes)
+}
+
+fn build_custom_metadata_update(
+    set: &[(String, MetadataType)],
+    remove: &[String],
+    current: &BTreeMap<String, MetadataType>,
+) -> Result<HashMap<String, MetadataType>, Box<dyn std::error::Error>> {
     if set.is_empty() && remove.is_empty() {
         return Err("nothing to change".into());
     }
-    let archive_path = Path::new(archive);
-    ensure_archive_unencrypted(archive_path)?;
     let mut header_metadata = HashMap::new();
     for (key, value) in set {
         validate_key(key)?;
@@ -152,10 +234,7 @@ fn update_custom_metadata_with_current(
         header_metadata.insert(format!("{REMOVED_KEY_PREFIX}{key}"), MetadataType::I64(1));
     }
     header_metadata.extend(commit_metadata(None)?);
-    let header_bytes = LogicalHeader::new(Vec::new())
-        .with_metadata(header_metadata)
-        .encode()?;
-    append_header_only_commit(archive_path, &header_bytes)
+    Ok(header_metadata)
 }
 
 fn validate_key(key: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -181,6 +260,135 @@ fn validate_key(key: &str) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_metadata_update_preserves_history_and_data() {
+        use super::super::{
+            ArchiveListingLimits, CommitSelection, EncodingOptions, FilterSet, StreamInput,
+        };
+        let limits = ArchiveListingLimits {
+            validation: CommitValidationLimits::default(),
+            max_commits: 10,
+            max_total_header_size: 4 * 1024 * 1024,
+        };
+        let mut content = std::io::Cursor::new(b"content".to_vec());
+        let mut archive = std::io::Cursor::new(Vec::new());
+        super::super::create_archive_from_readers(
+            &mut archive,
+            &mut [StreamInput {
+                path: "file.txt",
+                reader: &mut content,
+            }],
+            EncodingOptions::default(),
+            None,
+        )
+        .unwrap();
+        let first = update_custom_metadata_from_bytes_with_limits(
+            archive.get_ref(),
+            &[
+                ("author".into(), MetadataType::String("first".into())),
+                ("version".into(), MetadataType::I64(1)),
+            ],
+            &[],
+            limits,
+            1024 * 1024,
+        )
+        .unwrap();
+        let second = update_custom_metadata_from_bytes_with_limits(
+            &first,
+            &[("version".into(), MetadataType::I64(2))],
+            &["author".into()],
+            limits,
+            1024 * 1024,
+        )
+        .unwrap();
+        let read = |selection| {
+            super::super::read_selected_custom_metadata_from_reader_with_limits(
+                &mut std::io::Cursor::new(&second),
+                selection,
+                &PasswordSet::default(),
+                limits,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            read(CommitSelection::default()),
+            BTreeMap::from([("version".into(), MetadataType::I64(2))])
+        );
+        assert_eq!(
+            read(CommitSelection {
+                to: Some("00000002"),
+                ..Default::default()
+            })["author"],
+            MetadataType::String("first".into())
+        );
+        let files = super::super::extract_archive_reader_to_memory_with_limits(
+            &mut std::io::Cursor::new(&second),
+            CommitSelection::default(),
+            &PasswordSet::default(),
+            &FilterSet::default(),
+            limits,
+            1024,
+        )
+        .unwrap();
+        assert_eq!(files["file.txt"], b"content");
+        assert!(
+            update_custom_metadata_from_bytes_with_limits(
+                &first,
+                &[("zar.invalid".into(), MetadataType::I64(1))],
+                &[],
+                limits,
+                1024 * 1024
+            )
+            .is_err()
+        );
+        assert!(
+            update_custom_metadata_from_bytes_with_limits(
+                &first,
+                &[],
+                &["missing".into()],
+                limits,
+                1024 * 1024
+            )
+            .is_err()
+        );
+        assert!(
+            update_custom_metadata_from_bytes_with_limits(
+                &first,
+                &[("version".into(), MetadataType::I64(2))],
+                &[],
+                limits,
+                first.len() as u64
+            )
+            .is_err()
+        );
+        let mut secret = std::io::Cursor::new(b"secret".to_vec());
+        let mut encrypted = std::io::Cursor::new(Vec::new());
+        super::super::create_archive_from_readers(
+            &mut encrypted,
+            &mut [StreamInput {
+                path: "secret.txt",
+                reader: &mut secret,
+            }],
+            EncodingOptions::default(),
+            Some(super::super::StreamEncryption {
+                password: b"password",
+                algorithm: crate::ContentAead::Aes256Gcm,
+                scope: crate::EncryptionScope::Data,
+            }),
+        )
+        .unwrap();
+        assert!(
+            update_custom_metadata_from_bytes_with_limits(
+                encrypted.get_ref(),
+                &[("version".into(), MetadataType::I64(1))],
+                &[],
+                limits,
+                1024 * 1024
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn validates_metadata_keys_and_string_values() {
