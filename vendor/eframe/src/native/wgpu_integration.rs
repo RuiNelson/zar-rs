@@ -1177,7 +1177,10 @@ impl Viewport {
 
         let viewport_id = self.ids.this;
 
-        match egui_winit::create_window(egui_ctx, event_loop, &self.builder) {
+        let builder = self.builder.clone();
+        #[cfg(all(target_os = "windows", feature = "accesskit"))]
+        let builder = builder.with_visible(false);
+        match egui_winit::create_window(egui_ctx, event_loop, &builder) {
             Ok(window) => {
                 windows_id.insert(window.id(), viewport_id);
 
@@ -1201,6 +1204,11 @@ impl Viewport {
                 #[cfg(feature = "accesskit")]
                 egui_winit.init_accesskit(event_loop, &window, accesskit_proxy.clone());
                 self.egui_winit = Some(egui_winit);
+
+                #[cfg(all(target_os = "windows", feature = "accesskit"))]
+                if self.builder.visible.unwrap_or(true) {
+                    window.set_visible(true);
+                }
 
                 egui_winit::update_viewport_info(&mut self.info, egui_ctx, &window, true);
                 self.window = Some(window);
