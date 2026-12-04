@@ -5,12 +5,12 @@
 # target/swift/<platform>/ (macos, linux, android, windows or wasi), where
 # Package.swift finds them. Linux musl builds (for the Swift Static Linux SDK)
 # go to target/swift/<triple>/ and are selected with COREZAR_LIB_DIR. Use
-# build-xcframework.sh for iOS, tvOS, watchOS, visionOS and Mac Catalyst.
+# BuildXCFramework.sh for iOS, tvOS, watchOS, visionOS and Mac Catalyst.
 set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: swift/Scripts/build-czarlib.sh [options] [-- extra cargo arguments]
+Usage: swift/Scripts/BuildCZarLib.sh [options] [-- extra cargo arguments]
 
 Options:
   --target TRIPLE     Rust target triple (default: the host triple).
@@ -68,7 +68,7 @@ platform_of() {
     case "$1" in
         *-apple-darwin) echo macos ;;
         *-apple-*)
-            echo "error: $1 is an Apple mobile target; use swift/Scripts/build-xcframework.sh" >&2
+            echo "error: $1 is an Apple mobile target; use swift/Scripts/BuildXCFramework.sh" >&2
             return 1 ;;
         *-linux-android* | *-linux-androideabi*) echo android ;;
         *-linux-musl*) echo linux-musl ;;
@@ -119,8 +119,12 @@ build() {
     "${cargo_cmd[@]}" "${args[@]}" ${extra[@]+"${extra[@]}"} -- --print native-static-libs 2>&1 | tee "$log" >&2
 }
 
+# Extracts the library list from rustc's note. Colour codes are removed first:
+# with CARGO_TERM_COLOR=always (set by some CI setups) the note ends in an ANSI
+# reset sequence that would otherwise stick to the last library name.
 native_libs() {
-    sed -n 's/.*native-static-libs: //p' "$1" | tail -n 1
+    local esc=$'\033'
+    sed -e "s/${esc}\[[0-9;]*[A-Za-z]//g" "$1" | sed -n 's/.*native-static-libs: //p' | tail -n 1
 }
 
 mkdir -p "$output"

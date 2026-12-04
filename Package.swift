@@ -6,9 +6,9 @@
 // Rust crate, which is always built from source on the developer's machine;
 // this package ships no prebuilt binaries. Build the native library first:
 //
-//   swift/Scripts/build-czarlib.sh            # macOS, Linux, Android, WASI, Windows (Git Bash)
-//   swift/Scripts/build-czarlib.ps1           # Windows (PowerShell)
-//   swift/Scripts/build-xcframework.sh        # iOS, tvOS, watchOS, visionOS, Mac Catalyst, macOS
+//   swift/Scripts/BuildCZarLib.sh            # macOS, Linux, Android, WASI, Windows (Git Bash)
+//   swift/Scripts/BuildCZarLib.ps1           # Windows (PowerShell)
+//   swift/Scripts/BuildXCFramework.sh        # iOS, tvOS, watchOS, visionOS, Mac Catalyst, macOS
 //
 // The scripts put a static library in `target/swift/<platform>/` (or an
 // XCFramework in `swift/XCFrameworks/CZarLib.xcframework`), which this manifest
@@ -35,7 +35,7 @@ func isEnabled(_ name: String) -> Bool {
     return ["1", "true", "yes", "on"].contains(value)
 }
 
-/// Platforms for which `build-czarlib.sh` writes `target/swift/<directory>/`.
+/// Platforms for which `BuildCZarLib.sh` writes `target/swift/<directory>/`.
 struct NativePlatform {
     let directory: String
     let platforms: [Platform]
@@ -74,11 +74,32 @@ let nativePlatforms: [NativePlatform] = [
         frameworks: []),
 ]
 
+/// Removes ANSI escape sequences (from coloured cargo output) and byte order
+/// marks, which would otherwise end up inside library names.
+func plainText(_ text: String) -> String {
+    var result = String.UnicodeScalarView()
+    var inEscape = false
+    for scalar in text.unicodeScalars {
+        if inEscape {
+            // CSI sequences end with a byte in 0x40...0x7E other than "[".
+            if (0x40...0x7E).contains(scalar.value) && scalar != "[" { inEscape = false }
+            continue
+        }
+        if scalar == "\u{1B}" {
+            inEscape = true
+        } else if scalar != "\u{FEFF}" {
+            result.append(scalar)
+        }
+    }
+    return String(result)
+}
+
 /// Extra libraries recorded by the build script (`native-static-libs.txt`).
 /// Missing files are ignored; the defaults above cover the supported targets.
 func recordedLinkerSettings(in directory: String, condition: BuildSettingCondition?) -> [LinkerSetting] {
     let file = directory + "/native-static-libs.txt"
-    guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { return [] }
+    guard let raw = try? String(contentsOfFile: file, encoding: .utf8) else { return [] }
+    let text = plainText(raw)
     var libraries: [String] = []
     var frameworks: [String] = []
     var tokens = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\r" || $0 == "\t" })[...]
@@ -148,7 +169,7 @@ if let explicitLibraryDirectory, !useSystemLibrary {
 }
 
 // iOS, tvOS, watchOS, visionOS and Mac Catalyst link the XCFramework built by
-// swift/Scripts/build-xcframework.sh (or COREZAR_LIB_DIR for a single slice).
+// swift/Scripts/BuildXCFramework.sh (or COREZAR_LIB_DIR for a single slice).
 let appleMobileCondition = BuildSettingCondition.when(platforms: applePlatforms)
 linkerSettings += ["objc", "iconv"].map { .linkedLibrary($0, appleMobileCondition) }
 linkerSettings += ["Foundation", "CoreFoundation"].map { .linkedFramework($0, appleMobileCondition) }

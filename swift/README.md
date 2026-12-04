@@ -20,17 +20,17 @@ Rust sources in this repository on the machine that builds the Swift package.
 
 | Platform | Architectures | Native build | Notes |
 | --- | --- | --- | --- |
-| macOS 11+ | arm64, x86_64 | `build-czarlib.sh` (`--universal` for both) or `build-xcframework.sh` | |
-| Linux (glibc) | x86_64, arm64 | `build-czarlib.sh` | Verified with Swift 6.2 on Ubuntu |
-| Linux (musl, static executables) | x86_64, arm64 | `build-czarlib.sh --target …-unknown-linux-musl` | Needs the Swift Static Linux SDK and `musl-tools`; select the library with `COREZAR_LIB_DIR` |
-| Windows 10+ | x86_64, arm64 | `build-czarlib.ps1` | MSVC targets only |
-| Android | arm64, x86_64 | `build-czarlib.sh --target …-linux-android` | Needs Swift 6.3+, the Swift SDK for Android and NDK r27+; armv7 is not available yet |
-| WASI | wasm32 | `build-czarlib.sh --target wasm32-wasip1` | Needs a WASI C compiler and a Swift SDK for WebAssembly |
-| iOS / iPadOS 14+ | arm64 (device), arm64 + x86_64 (simulator) | `build-xcframework.sh` | |
-| Mac Catalyst 14+ | arm64, x86_64 | `build-xcframework.sh --platforms …,maccatalyst` | |
-| tvOS 14+ | arm64 (device and simulator), x86_64 simulator | `build-xcframework.sh --platforms …,tvos,tvos-simulator` | x86_64 simulator needs `--tier3` |
-| watchOS 7+ | arm64 (device and simulator), x86_64 simulator | `build-xcframework.sh --platforms …,watchos,watchos-simulator` | x86_64 simulator needs `--tier3`; arm64_32 is not available yet (see below) |
-| visionOS 1+ | arm64 (device and simulator) | `build-xcframework.sh --platforms …,visionos,visionos-simulator` | Rust has no x86_64 visionOS simulator target |
+| macOS 11+ | arm64, x86_64 | `BuildCZarLib.sh` (`--universal` for both) or `BuildXCFramework.sh` | |
+| Linux (glibc) | x86_64, arm64 | `BuildCZarLib.sh` | Verified with Swift 6.2 on Ubuntu |
+| Linux (musl, static executables) | x86_64, arm64 | `BuildCZarLib.sh --target …-unknown-linux-musl` | Needs the Swift Static Linux SDK and `musl-tools`; select the library with `COREZAR_LIB_DIR` |
+| Windows 10+ | x86_64, arm64 | `BuildCZarLib.ps1` | MSVC targets only |
+| Android | arm64, x86_64 | `BuildCZarLib.sh --target …-linux-android` | Needs Swift 6.3+, the Swift SDK for Android and NDK r27+; armv7 is not available yet |
+| WASI | wasm32 | `BuildCZarLib.sh --target wasm32-wasip1` | Needs a WASI C compiler and a Swift SDK for WebAssembly |
+| iOS / iPadOS 14+ | arm64 (device), arm64 + x86_64 (simulator) | `BuildXCFramework.sh` | |
+| Mac Catalyst 14+ | arm64, x86_64 | `BuildXCFramework.sh --platforms …,maccatalyst` | |
+| tvOS 14+ | arm64 (device and simulator), x86_64 simulator | `BuildXCFramework.sh --platforms …,tvos,tvos-simulator` | x86_64 simulator needs `--tier3` |
+| watchOS 7+ | arm64 (device and simulator), x86_64 simulator | `BuildXCFramework.sh --platforms …,watchos,watchos-simulator` | x86_64 simulator needs `--tier3`; arm64_32 is not available yet (see below) |
+| visionOS 1+ | arm64 (device and simulator) | `BuildXCFramework.sh --platforms …,visionos,visionos-simulator` | Rust has no x86_64 visionOS simulator target |
 
 ## Build
 
@@ -38,12 +38,12 @@ From the repository root, build the native library for the host and then the
 package:
 
 ```sh
-swift/Scripts/build-czarlib.sh
+swift/Scripts/BuildCZarLib.sh
 swift build
 swift test
 ```
 
-`build-czarlib.sh` runs `cargo rustc -p czarlib --crate-type staticlib` and
+`BuildCZarLib.sh` runs `cargo rustc -p czarlib --crate-type staticlib` and
 copies the static library to `target/swift/<platform>/` together with
 `native-static-libs.txt`, the system libraries reported by `rustc`.
 `Package.swift` links from that directory, so applications are self-contained:
@@ -52,16 +52,16 @@ there is no `czarlib` shared library to deploy.
 Useful options:
 
 ```sh
-swift/Scripts/build-czarlib.sh --universal                    # macOS arm64 + x86_64
-swift/Scripts/build-czarlib.sh --debug                        # faster Rust build
-swift/Scripts/build-czarlib.sh --target aarch64-unknown-linux-gnu --output target/swift/linux-arm64
-swift/Scripts/build-czarlib.sh -- --no-default-features       # without mimalloc
+swift/Scripts/BuildCZarLib.sh --universal                    # macOS arm64 + x86_64
+swift/Scripts/BuildCZarLib.sh --debug                        # faster Rust build
+swift/Scripts/BuildCZarLib.sh --target aarch64-unknown-linux-gnu --output target/swift/linux-arm64
+swift/Scripts/BuildCZarLib.sh -- --no-default-features       # without mimalloc
 ```
 
 On Windows, use PowerShell (or run the shell script from Git Bash):
 
 ```powershell
-pwsh swift\Scripts\build-czarlib.ps1
+pwsh swift\Scripts\BuildCZarLib.ps1
 swift build
 ```
 
@@ -71,8 +71,8 @@ For iOS, tvOS, watchOS, visionOS, and Mac Catalyst, build an XCFramework. It
 contains a static library per platform with both architectures merged:
 
 ```sh
-swift/Scripts/build-xcframework.sh                     # macOS, iOS, iOS Simulator
-swift/Scripts/build-xcframework.sh --platforms all     # every Apple platform
+swift/Scripts/BuildXCFramework.sh                     # macOS, iOS, iOS Simulator
+swift/Scripts/BuildXCFramework.sh --platforms all     # every Apple platform
 ```
 
 The result is `swift/XCFrameworks/CZarLib.xcframework` (the folder's `.gitignore`
@@ -95,7 +95,7 @@ builds fail to link. Add them with `--tier3`, which uses nightly Rust and
 
 ```sh
 rustup toolchain install nightly --component rust-src
-swift/Scripts/build-xcframework.sh --platforms all --tier3
+swift/Scripts/BuildXCFramework.sh --platforms all --tier3
 ```
 
 Rust has no x86_64 visionOS simulator target, so visionOS simulator builds
@@ -124,7 +124,7 @@ prints the build command:
 sudo apt-get install musl-tools                     # musl-gcc for zstd's C code
 rustup target add x86_64-unknown-linux-musl
 swift sdk install <Static Linux SDK URL> --checksum <checksum>
-swift/Scripts/build-czarlib.sh --target x86_64-unknown-linux-musl
+swift/Scripts/BuildCZarLib.sh --target x86_64-unknown-linux-musl
 COREZAR_LIB_DIR=$PWD/target/swift/x86_64-unknown-linux-musl \
     swift build --swift-sdk x86_64-swift-linux-musl
 ```
@@ -170,7 +170,7 @@ bash ~/.swiftpm/swift-sdks/<android bundle>/swift-android/scripts/setup-android-
 ndk_bin=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin   # darwin-x86_64 on macOS
 export CC_aarch64_linux_android=$ndk_bin/aarch64-linux-android28-clang
 export AR_aarch64_linux_android=$ndk_bin/llvm-ar
-swift/Scripts/build-czarlib.sh --target aarch64-linux-android --output "$PWD/target/swift/aarch64-linux-android"
+swift/Scripts/BuildCZarLib.sh --target aarch64-linux-android --output "$PWD/target/swift/aarch64-linux-android"
 COREZAR_LIB_DIR=$PWD/target/swift/aarch64-linux-android \
     swift build --swift-sdk aarch64-unknown-linux-android28
 ```
@@ -187,7 +187,7 @@ disables the `mimalloc` feature for `wasm32` targets automatically:
 ```sh
 export CC_wasm32_wasip1=clang AR_wasm32_wasip1=llvm-ar
 export CFLAGS_wasm32_wasip1="--target=wasm32-wasip1 --sysroot=/path/to/wasm32-unknown-wasip1/WASI.sdk"
-swift/Scripts/build-czarlib.sh --target wasm32-wasip1
+swift/Scripts/BuildCZarLib.sh --target wasm32-wasip1
 swift build --swift-sdk swift-6.2.4-RELEASE_wasm
 ```
 
@@ -217,8 +217,8 @@ Build the native library inside the submodule. The results stay in the
 submodule (`target/swift/` and `swift/XCFrameworks/`), which Git ignores:
 
 ```sh
-Vendored/zar-rs/swift/Scripts/build-czarlib.sh        # this machine: macOS, Linux, …
-Vendored/zar-rs/swift/Scripts/build-xcframework.sh    # iOS and the other Apple platforms
+Vendored/zar-rs/swift/Scripts/BuildCZarLib.sh        # this machine: macOS, Linux, …
+Vendored/zar-rs/swift/Scripts/BuildXCFramework.sh    # iOS and the other Apple platforms
 ```
 
 Then depend on it by path in the app's `Package.swift`. The package identity is
@@ -252,7 +252,7 @@ library:
 
 ```sh
 git submodule update --remote Vendored/zar-rs
-Vendored/zar-rs/swift/Scripts/build-czarlib.sh
+Vendored/zar-rs/swift/Scripts/BuildCZarLib.sh
 ```
 
 ### Creating, reading and extracting
@@ -425,4 +425,4 @@ macOS, glibc Linux (x86_64 and arm64), and the iOS Simulator.
 | `Sources/CoreZAR` | Swift API |
 | `Tests/CoreZARTests` | XCTest suite |
 | `Scripts/` | Native build scripts |
-| `XCFrameworks/` | Output of `build-xcframework.sh` (ignored by Git) |
+| `XCFrameworks/` | Output of `BuildXCFramework.sh` (ignored by Git) |

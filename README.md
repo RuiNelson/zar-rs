@@ -303,7 +303,7 @@ interfaces; see each package's documentation for its API and limitations.
 
 The Go, Java, C#, and Lua wrappers load the `czarlib` shared library, which is built
 with `cargo build -p czarlib`. The Swift package links a static `czarlib`
-built by `swift/Scripts/build-czarlib.sh` (or `build-xcframework.sh` for Apple
+built by `swift/Scripts/BuildCZarLib.sh` (or `BuildXCFramework.sh` for Apple
 devices); see the [Swift guide](./swift/README.md).
 
 For streaming regular-file data, consult each binding's streaming

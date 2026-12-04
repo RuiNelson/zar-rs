@@ -8,8 +8,8 @@ where Package.swift finds them. Swift on Windows uses the MSVC ABI, so the targe
 must be an *-pc-windows-msvc triple.
 
 .EXAMPLE
-pwsh swift\Scripts\build-czarlib.ps1
-pwsh swift\Scripts\build-czarlib.ps1 -Target aarch64-pc-windows-msvc -Output target\swift\windows-arm64
+pwsh swift\Scripts\BuildCZarLib.ps1
+pwsh swift\Scripts\BuildCZarLib.ps1 -Target aarch64-pc-windows-msvc -Output target\swift\windows-arm64
 #>
 [CmdletBinding()]
 param(
@@ -43,26 +43,42 @@ $profileName = if ($DebugProfile) { "debug" } else { "release" }
 if (-not $Output) { $Output = Join-Path $Root "target\swift\windows" }
 $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "target" }
 
-$cargoArgs = @($toolchainArgs) + @("rustc", "--locked", "-p", "czarlib", "--crate-type", "staticlib", "--target", $Target)
-if (-not $DebugProfile) { $cargoArgs += "--release" }
-$cargoArgs += $CargoArgs
-$cargoArgs += @("--", "--print", "native-static-libs")
+# PowerShell variable names are case-insensitive: this list must not be called
+# $cargoArgs, which would be the -CargoArgs parameter itself.
+$cargoCommand = @($toolchainArgs) + @("rustc", "--locked", "-p", "czarlib", "--crate-type", "staticlib", "--target", $Target)
+if (-not $DebugProfile) { $cargoCommand += "--release" }
+$cargoCommand += $CargoArgs
+$cargoCommand += @("--", "--print", "native-static-libs")
 
 Write-Host "==> Building czarlib ($profileName) for $Target"
+# Show cargo's output as it runs and keep a copy to find rustc's note. cargo
+# writes progress to stderr, which must not stop the script.
+$lines = [System.Collections.Generic.List[string]]::new()
+$previousPreference = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 Push-Location $Root
 try {
-    $log = & cargo @cargoArgs 2>&1 | ForEach-Object { $_.ToString() } | Tee-Object -Variable lines
-    if ($LASTEXITCODE -ne 0) { throw "cargo failed with exit code $LASTEXITCODE" }
+    & cargo @cargoCommand 2>&1 | ForEach-Object {
+        $line = $_.ToString()
+        $lines.Add($line)
+        Write-Host $line
+    }
+    $exitCode = $LASTEXITCODE
 } finally {
     Pop-Location
+    $ErrorActionPreference = $previousPreference
 }
+if ($exitCode -ne 0) { throw "cargo failed with exit code $exitCode" }
 
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 Copy-Item (Join-Path $targetDir "$Target\$profileName\czarlib.lib") (Join-Path $Output "czarlib.lib") -Force
 
-$note = $lines | Where-Object { $_ -match "native-static-libs: (.*)$" } | Select-Object -Last 1
+# Remove colour codes (CARGO_TERM_COLOR=always) before reading the library list.
+$note = $lines | ForEach-Object { $_ -replace "\e\[[0-9;]*[A-Za-z]", "" } |
+    Where-Object { $_ -match "native-static-libs: (.*)$" } | Select-Object -Last 1
 if ($note -and ($note -match "native-static-libs: (.*)$")) {
-    Set-Content -Path (Join-Path $Output "native-static-libs.txt") -Value $Matches[1] -Encoding utf8
+    # Plain ASCII: Windows PowerShell's utf8 encoding would add a byte order mark.
+    [System.IO.File]::WriteAllText((Join-Path $Output "native-static-libs.txt"), $Matches[1].Trim() + "`n")
 } elseif (-not (Test-Path (Join-Path $Output "native-static-libs.txt"))) {
     Write-Warning "rustc did not report native-static-libs; using the defaults in Package.swift"
 }

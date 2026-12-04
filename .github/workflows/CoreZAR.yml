@@ -23,6 +23,9 @@ env:
   ANDROID_API: "28"
   WASM_SDK_URL: https://download.swift.org/swift-6.3.3-release/wasm-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_wasm.artifactbundle.tar.gz
   WASM_SDK_CHECKSUM: cabfa08b73bb8ac783927ecd15fa386e99d0c139c5f232445067bcf58379cae7
+  # In job containers $HOME (/github/home) is not the user's home directory, so
+  # Swift SDKs are installed in and read from an explicit directory.
+  SWIFT_SDKS_PATH: /__w/_temp/swift-sdks
 
 jobs:
   linux:
@@ -49,7 +52,7 @@ jobs:
         with:
           toolchain: stable
       - name: Build czarlib static library
-        run: swift/Scripts/build-czarlib.sh
+        run: swift/Scripts/BuildCZarLib.sh
       - name: Build and test CoreZAR
         run: swift test
 
@@ -81,9 +84,9 @@ jobs:
           toolchain: stable
           targets: ${{ env.RUST_TARGET }}
       - name: Install Swift Static Linux SDK
-        run: swift sdk install "$STATIC_SDK_URL" --checksum "$STATIC_SDK_CHECKSUM"
+        run: swift sdk install "$STATIC_SDK_URL" --checksum "$STATIC_SDK_CHECKSUM" --swift-sdks-path "$SWIFT_SDKS_PATH"
       - name: Build czarlib static library for musl
-        run: swift/Scripts/build-czarlib.sh --target "$RUST_TARGET"
+        run: swift/Scripts/BuildCZarLib.sh --target "$RUST_TARGET"
       # The Static Linux SDK has no XCTest, so link and run a small executable instead.
       - name: Build and run a static CoreZAR executable
         run: |
@@ -129,7 +132,7 @@ jobs:
           print("CoreZAR musl smoke test passed")
           EOF
           cd "$smoke"
-          swift build --swift-sdk "$SWIFT_SDK"
+          swift build --swift-sdk "$SWIFT_SDK" --swift-sdks-path "$SWIFT_SDKS_PATH"
           file .build/debug/Smoke
           .build/debug/Smoke
 
@@ -154,7 +157,7 @@ jobs:
         with:
           toolchain: stable
       - name: Build czarlib static library
-        run: swift/Scripts/build-czarlib.sh
+        run: swift/Scripts/BuildCZarLib.sh
       - name: Build and test CoreZAR
         run: swift test
 
@@ -236,7 +239,7 @@ jobs:
         env:
           SLICES: ${{ matrix.slices }}
           TIER3: ${{ matrix.tier3 && '--tier3' || '' }}
-        run: swift/Scripts/build-xcframework.sh --platforms "$SLICES" $TIER3
+        run: swift/Scripts/BuildXCFramework.sh --platforms "$SLICES" $TIER3
       - name: Build CoreZAR and its tests
         env:
           BUILDS: ${{ matrix.builds }}
@@ -269,38 +272,34 @@ jobs:
           - arch: x86_64
             runner: windows-latest
             build-arch: amd64
-            msvc-arch: x64
             rust-target: x86_64-pc-windows-msvc
           - arch: aarch64
             runner: windows-11-arm
             build-arch: arm64
-            msvc-arch: arm64
             rust-target: aarch64-pc-windows-msvc
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up MSVC environment
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
         with:
-          arch: ${{ matrix.msvc-arch }}
+          toolchain: stable
+          targets: ${{ matrix.rust-target }}
+      # Built before Swift is installed, in the same environment the main CI
+      # uses for its Windows czarlib builds.
+      - name: Build czarlib static library
+        shell: pwsh
+        env:
+          RUST_TARGET: ${{ matrix.rust-target }}
+        run: swift\Scripts\BuildCZarLib.ps1 -Target $env:RUST_TARGET
       - name: Install Swift
         uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
         with:
           swift-version: swift-6.3.3-release
           swift-build: 6.3.3-RELEASE
           build_arch: ${{ matrix.build-arch }}
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # zizmor: ignore[unpinned-uses]
-        with:
-          toolchain: stable
-          targets: ${{ matrix.rust-target }}
-      - name: Build czarlib static library
-        shell: pwsh
-        env:
-          RUST_TARGET: ${{ matrix.rust-target }}
-        run: swift\Scripts\build-czarlib.ps1 -Target $env:RUST_TARGET
       - name: Build and test CoreZAR
         run: swift test
 
@@ -337,15 +336,15 @@ jobs:
           targets: ${{ matrix.rust-target }}
       - name: Install the Android NDK
         run: |
-          curl -sSfL -o "$RUNNER_TEMP/ndk.zip" "$ANDROID_NDK_URL"
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/ndk.zip" "$ANDROID_NDK_URL"
           echo "$ANDROID_NDK_CHECKSUM  $RUNNER_TEMP/ndk.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
           rm "$RUNNER_TEMP/ndk.zip"
           echo "ANDROID_NDK_HOME=$(echo "$RUNNER_TEMP"/android-ndk-*)" >> "$GITHUB_ENV"
       - name: Install the Swift SDK for Android
         run: |
-          swift sdk install "$ANDROID_SDK_URL" --checksum "$ANDROID_SDK_CHECKSUM"
-          bash "$(find ~/.swiftpm/swift-sdks -name setup-android-sdk.sh | head -n 1)"
+          swift sdk install "$ANDROID_SDK_URL" --checksum "$ANDROID_SDK_CHECKSUM" --swift-sdks-path "$SWIFT_SDKS_PATH"
+          bash "$(find "$SWIFT_SDKS_PATH" -name setup-android-sdk.sh | head -n 1)"
       - name: Build czarlib static library for Android
         env:
           CLANG: ${{ matrix.clang }}
@@ -355,12 +354,12 @@ jobs:
           upper=$(echo "$RUST_TARGET" | tr 'a-z-' 'A-Z_')
           export "CC_$lower=$bin/$CLANG$ANDROID_API-clang" "AR_$lower=$bin/llvm-ar"
           export "CARGO_TARGET_${upper}_LINKER=$bin/$CLANG$ANDROID_API-clang"
-          swift/Scripts/build-czarlib.sh --target "$RUST_TARGET" --output "$PWD/target/swift/$RUST_TARGET"
+          swift/Scripts/BuildCZarLib.sh --target "$RUST_TARGET" --output "$PWD/target/swift/$RUST_TARGET"
       # Running Android binaries needs an emulator or device; this links the tests.
       - name: Build CoreZAR and its tests
         run: |
           export COREZAR_LIB_DIR="$PWD/target/swift/$RUST_TARGET"
-          swift build --swift-sdk "$SWIFT_SDK" --build-tests
+          swift build --swift-sdk "$SWIFT_SDK" --swift-sdks-path "$SWIFT_SDKS_PATH" --build-tests
 
   wasi:
     name: WASI (wasm32)
@@ -380,24 +379,26 @@ jobs:
           targets: wasm32-wasip1
       - name: Install the Swift SDK for WebAssembly
         run: |
-          swift sdk install "$WASM_SDK_URL" --checksum "$WASM_SDK_CHECKSUM"
-          echo "SWIFT_SDK=$(swift sdk list | grep wasm | grep -v embedded | head -n 1)" >> "$GITHUB_ENV"
-          sysroot=$(find ~/.swiftpm/swift-sdks -type d -name WASI.sdk -path '*wasm32-unknown-wasip1/*' | grep -v embedded | head -n 1)
+          swift sdk install "$WASM_SDK_URL" --checksum "$WASM_SDK_CHECKSUM" --swift-sdks-path "$SWIFT_SDKS_PATH"
+          sdk=$(swift sdk list --swift-sdks-path "$SWIFT_SDKS_PATH" | grep wasm | grep -v embedded | head -n 1)
+          sysroot=$(find "$SWIFT_SDKS_PATH" -type d -name WASI.sdk -path '*wasm32-unknown-wasip1/*' | grep -v embedded | head -n 1)
+          test -n "$sdk" && test -d "$sysroot"
+          echo "SWIFT_SDK=$sdk" >> "$GITHUB_ENV"
           echo "WASI_SYSROOT=$sysroot" >> "$GITHUB_ENV"
       - name: Build czarlib static library for WASI
         run: |
           export CC_wasm32_wasip1=clang AR_wasm32_wasip1=llvm-ar
           export CFLAGS_wasm32_wasip1="--target=wasm32-wasip1 --sysroot=$WASI_SYSROOT"
-          swift/Scripts/build-czarlib.sh --target wasm32-wasip1
+          swift/Scripts/BuildCZarLib.sh --target wasm32-wasip1
       - name: Build CoreZAR and its tests
-        run: swift build --swift-sdk "$SWIFT_SDK" --build-tests
+        run: swift build --swift-sdk "$SWIFT_SDK" --swift-sdks-path "$SWIFT_SDKS_PATH" --build-tests
       # `swift test` gives the test bundle no preopened directories, so run it
       # with WasmKit directly. Tests that create or update archives are left
       # out: zarlib replaces archives with a rename over the existing file,
       # which WasmKit reports as not supported.
       - name: Run tests with WasmKit
         run: |
-          bundle="$(swift build --swift-sdk "$SWIFT_SDK" --show-bin-path)/CoreZARPackageTests.xctest"
+          bundle="$(swift build --swift-sdk "$SWIFT_SDK" --swift-sdks-path "$SWIFT_SDKS_PATH" --show-bin-path)/CoreZARPackageTests.xctest"
           suite=CoreZARTests.CoreZARTests
           tests=""
           for test in testCommitID testErrors testJSONRoundTrip testMemoryStreamSemantics \

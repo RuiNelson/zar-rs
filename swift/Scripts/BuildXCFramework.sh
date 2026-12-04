@@ -7,7 +7,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: swift/Scripts/build-xcframework.sh [options] [-- extra cargo arguments]
+Usage: swift/Scripts/BuildXCFramework.sh [options] [-- extra cargo arguments]
 
 Options:
   --platforms LIST   Comma-separated slices (default: macos,ios,ios-simulator).
