@@ -432,8 +432,8 @@ public struct ZARArchive: Sendable, Hashable, CustomStringConvertible {
         return try ZARLibrary.execute("cross_commit_references", request).array().map(CrossCommitReference.init(json:))
     }
 
-    /// Lists the entries of the selected state. Commits whose encrypted
-    /// headers cannot be unlocked are skipped, so the result can be partial.
+    /// Lists the entries of the selected state. Throws when a selected commit
+    /// has an encrypted header and `passwords` does not unlock it.
     ///
     /// ```swift
     /// let latest = try archive.list()

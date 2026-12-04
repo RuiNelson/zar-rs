@@ -8,8 +8,8 @@ where Package.swift finds them. Swift on Windows uses the MSVC ABI, so the targe
 must be an *-pc-windows-msvc triple.
 
 .EXAMPLE
-pwsh swift\Scripts\BuildCZarLib.ps1
-pwsh swift\Scripts\BuildCZarLib.ps1 -Target aarch64-pc-windows-msvc -Output target\swift\windows-arm64
+pwsh bindings\swift\Scripts\BuildCZarLib.ps1
+pwsh bindings\swift\Scripts\BuildCZarLib.ps1 -Target aarch64-pc-windows-msvc -Output target\swift\windows-arm64
 #>
 [CmdletBinding()]
 param(

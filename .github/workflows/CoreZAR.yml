@@ -293,7 +293,7 @@ jobs:
         shell: pwsh
         env:
           RUST_TARGET: ${{ matrix.rust-target }}
-        run: swift\Scripts\BuildCZarLib.ps1 -Target $env:RUST_TARGET
+        run: bindings\swift\Scripts\BuildCZarLib.ps1 -Target $env:RUST_TARGET
       - name: Install Swift
         uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
         with:

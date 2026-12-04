@@ -177,8 +177,8 @@ final class CoreZARTests: XCTestCase {
         XCTAssertTrue(commits[0].dataEncrypted)
         XCTAssertEqual(commits[0].encryptionAlgorithm, .chaCha20Poly1305)
 
-        // Locked headers are skipped, wrong passwords fail authentication.
-        XCTAssertEqual(try archive.list(), [])
+        // A missing password for a selected commit and a wrong password both fail.
+        XCTAssertThrowsError(try archive.list())
         XCTAssertThrowsError(try archive.list(passwords: "wrong"))
         XCTAssertEqual(try archive.list(passwords: "first-secret").filter(\.isFile).count, 2)
 

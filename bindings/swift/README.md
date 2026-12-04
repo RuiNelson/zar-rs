@@ -62,7 +62,7 @@ bindings/swift/Scripts/BuildCZarLib.sh -- --no-default-features       # without 
 On Windows, use PowerShell (or run the shell script from Git Bash):
 
 ```powershell
-pwsh swift\Scripts\BuildCZarLib.ps1
+pwsh bindings\swift\Scripts\BuildCZarLib.ps1
 swift build
 ```
 
