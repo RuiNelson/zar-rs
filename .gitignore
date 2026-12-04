@@ -26,7 +26,7 @@ obj/
 
 dist/
 node_modules/
-luazarlib/build/
+bindings/luazarlib/build/
 
 create-jzarlib-deploy.sh
 

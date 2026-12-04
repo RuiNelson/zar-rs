@@ -25,12 +25,12 @@ rustPlatform.buildRustPackage {
       ../../apps/zcopy
       ../../zarmcp
       ../../zarmount
-      ../../czarlib
-      ../../cxxzarlib
-      ../../pyzarlib/Cargo.toml
-      ../../pyzarlib/src
-      ../../wasizarlib/Cargo.toml
-      ../../wasizarlib/src
+      ../../bindings/czarlib
+      ../../bindings/cxxzarlib
+      ../../bindings/pyzarlib/Cargo.toml
+      ../../bindings/pyzarlib/src
+      ../../bindings/wasizarlib/Cargo.toml
+      ../../bindings/wasizarlib/src
       ./zarg-mime.xml
       ./dolphin-files.desktop
       ./dolphin-archives.desktop

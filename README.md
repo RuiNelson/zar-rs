@@ -117,7 +117,7 @@ Highlights:
 - **Search without extraction.** Grep archive contents in parallel with
   filename filters, regular expressions, and optional context using
   [`zarc grep`](./zarlib-cli/README.md#search-archived-files), zarg Find,
-  or the [Python API](./pyzarlib/README.md#searching-archive-files).
+  or the [Python API](./bindings/pyzarlib/README.md#searching-archive-files).
 - **Desktop workflows.** `zarg` supports drag-and-drop, selected-file
   extraction, archive testing and benchmarking, and file-manager context
   actions for creating, opening, extracting, and testing archives.
@@ -290,15 +290,15 @@ interfaces; see each package's documentation for its API and limitations.
 
 | Package | Language/runtime | Mechanism |
 | --------- | ---------- | ----------- |
-| **[`pyzarlib`](./pyzarlib/README.md)** | Python | PyO3 extension module |
-| **[`czarlib`](./czarlib/README.md)** | C | JSON and streaming C ABI (shared/static library and header) |
-| **[`cxxzarlib`](./cxxzarlib/README.md)** | C++ | CXX bridge |
-| **[`gozarlib`](./gozarlib/README.md)** | Go | cgo over `czarlib` |
-| **[`luazarlib`](./luazarlib/README.md)** | Lua 5.4 | Lua C module over `czarlib` |
-| **[`jzarlib-ffm`](./jzarlib-ffm/README.md)** | Java 25+ | Foreign Function & Memory API over `czarlib` |
-| **[`jzarlib-jni`](./jzarlib-jni/README.md)** | Java | JNI shim over `czarlib` |
-| **[`csharpzarlib`](./csharpzarlib/README.md)** | C# (.NET 10) | P/Invoke over `czarlib` |
-| **[`wasizarlib`](./wasizarlib/README.md)** | WebAssembly / Node.js | WASI Preview 2 component with a WIT interface; Node support via Jco and the Preview 2 shim |
+| **[`pyzarlib`](./bindings/pyzarlib/README.md)** | Python | PyO3 extension module |
+| **[`czarlib`](./bindings/czarlib/README.md)** | C | JSON and streaming C ABI (shared/static library and header) |
+| **[`cxxzarlib`](./bindings/cxxzarlib/README.md)** | C++ | CXX bridge |
+| **[`gozarlib`](./bindings/gozarlib/README.md)** | Go | cgo over `czarlib` |
+| **[`luazarlib`](./bindings/luazarlib/README.md)** | Lua 5.4 | Lua C module over `czarlib` |
+| **[`jzarlib-ffm`](./bindings/jzarlib-ffm/README.md)** | Java 25+ | Foreign Function & Memory API over `czarlib` |
+| **[`jzarlib-jni`](./bindings/jzarlib-jni/README.md)** | Java | JNI shim over `czarlib` |
+| **[`csharpzarlib`](./bindings/csharpzarlib/README.md)** | C# (.NET 10) | P/Invoke over `czarlib` |
+| **[`wasizarlib`](./bindings/wasizarlib/README.md)** | WebAssembly / Node.js | WASI Preview 2 component with a WIT interface; Node support via Jco and the Preview 2 shim |
 
 The Go, Java, C#, and Lua wrappers load the `czarlib` shared library, which is built
 with `cargo build -p czarlib`.

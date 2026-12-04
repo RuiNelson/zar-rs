@@ -555,7 +555,7 @@ def c_tests(system: str) -> None:
                 "-Wextra",
                 "-Werror",
                 "-I",
-                "czarlib/include",
+                "bindings/czarlib/include",
                 source,
                 "-L",
                 str(library),
@@ -568,9 +568,9 @@ def c_tests(system: str) -> None:
 
         api = tmp / "czarlib-test"
         example = tmp / "zarc-c"
-        command(compile_args("czarlib/tests/test_c_api.c", api, pthread=True))
+        command(compile_args("bindings/czarlib/tests/test_c_api.c", api, pthread=True))
         command([str(api)])
-        command(compile_args("czarlib/examples/zarc.c", example))
+        command(compile_args("bindings/czarlib/examples/zarc.c", example))
         command([str(example), "--help"])
         (tmp / "input.txt").write_text("initial", encoding="utf-8")
         (tmp / "added.txt").write_text("added", encoding="utf-8")
@@ -625,7 +625,7 @@ def cxx_api_tests() -> None:
                 str(bridge_headers[0]),
                 "-I",
                 str(cxx_headers[0]),
-                "cxxzarlib/tests/test_cpp_api.cpp",
+                "bindings/cxxzarlib/tests/test_cpp_api.cpp",
                 "target/release/libcxxzarlib.a",
                 "-ldl",
                 "-lpthread",
@@ -648,13 +648,13 @@ def go_tests(system: str) -> None:
     variable = "DYLD_LIBRARY_PATH" if system == "Darwin" else "LD_LIBRARY_PATH"
     existing_path = env.get(variable)
     env[variable] = os.pathsep.join([library_path, existing_path]) if existing_path else library_path
-    command(["go", "test", "./..."], cwd=ROOT / "gozarlib", env=env)
+    command(["go", "test", "./..."], cwd=ROOT / "bindings/gozarlib", env=env)
 
 
 def csharp_tests() -> None:
     require("dotnet")
     command(["cargo", "build", "--locked", "--release", "-p", "czarlib"])
-    project = "csharpzarlib/ZarLib.Tests/ZarLib.Tests.csproj"
+    project = "bindings/csharpzarlib/ZarLib.Tests/ZarLib.Tests.csproj"
     native_library = {
         "Windows": "czarlib.dll",
         "Darwin": "libczarlib.dylib",
@@ -804,9 +804,9 @@ def wasi() -> None:
         raise JobFailure(
             "WASI sysroot /usr/include/wasm32-wasi is missing; install wasi-libc"
         )
-    if not (ROOT / "wasizarlib/nodejs/node_modules").is_dir():
+    if not (ROOT / "bindings/wasizarlib/nodejs/node_modules").is_dir():
         raise JobFailure(
-            "wasizarlib/nodejs/node_modules is missing; install with npm ci --include=optional"
+            "bindings/wasizarlib/nodejs/node_modules is missing; install with npm ci --include=optional"
         )
     env = os.environ.copy()
     env["CFLAGS_wasm32_wasip2"] = "-isystem /usr/include/wasm32-wasi"
@@ -824,7 +824,7 @@ def wasi() -> None:
         ],
         env=env,
     )
-    node = ROOT / "wasizarlib/nodejs"
+    node = ROOT / "bindings/wasizarlib/nodejs"
     component = ROOT / "target/wasm32-wasip2/release/wasizarlib.wasm"
     with tempfile.TemporaryDirectory(prefix="zar-ci-wasi-", dir=node) as temp:
         tmp = Path(temp)
@@ -850,9 +850,9 @@ def wasi() -> None:
         stage.mkdir()
         shutil.copy2(legacy, stage / "wasizarlib.wasm")
         shutil.copy2(component, stage / "wasizarlib-streaming.wasm")
-        copy_required(ROOT / "wasizarlib/README.md", stage)
-        copy_required(ROOT / "wasizarlib/wit/world.wit", stage / "wit")
-        copy_required(ROOT / "wasizarlib/wit/legacy/world.wit", stage / "wit/legacy")
+        copy_required(ROOT / "bindings/wasizarlib/README.md", stage)
+        copy_required(ROOT / "bindings/wasizarlib/wit/world.wit", stage / "wit")
+        copy_required(ROOT / "bindings/wasizarlib/wit/legacy/world.wit", stage / "wit/legacy")
         copy_required(one_file(tmp, "*.tgz"), stage)
         archive_directory(stage, DIST / "wasizarlib-wasip2.tar.gz")
 
@@ -874,8 +874,8 @@ def python_tests(version: str, overrides: dict[str, str]) -> None:
             env["PYTHON_GIL"] = "0"
         vpython = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         command([str(vpython), "-m", "pip", "install", "pytest>=8"], env=env)
-        command([maturin, "develop", "--release"], cwd=ROOT / "pyzarlib", env=env)
-        command([str(vpython), "-Wd", "-m", "pytest"], cwd=ROOT / "pyzarlib", env=env)
+        command([maturin, "develop", "--release"], cwd=ROOT / "bindings/pyzarlib", env=env)
+        command([str(vpython), "-Wd", "-m", "pytest"], cwd=ROOT / "bindings/pyzarlib", env=env)
 
 
 def java_bindings(module: str, system: str) -> None:
@@ -891,7 +891,7 @@ def java_bindings(module: str, system: str) -> None:
             home = os.environ.get("JAVA_HOME")
             if not home:
                 raise JobFailure("JAVA_HOME is required for the Windows JNI build")
-            native = ROOT / "jzarlib-jni/target/native"
+            native = ROOT / "bindings/jzarlib-jni/target/native"
             native.mkdir(parents=True, exist_ok=True)
             command(
                 [
@@ -903,8 +903,8 @@ def java_bindings(module: str, system: str) -> None:
                     "/LD",
                     f"/I{home}/include",
                     f"/I{home}/include/win32",
-                    f"/I{ROOT}/czarlib/include",
-                    str(ROOT / "jzarlib-jni/src/main/c/jzarlib_jni.c"),
+                    f"/I{ROOT}/bindings/czarlib/include",
+                    str(ROOT / "bindings/jzarlib-jni/src/main/c/jzarlib_jni.c"),
                     str(ROOT / "target/release/czarlib.dll.lib"),
                     "/link",
                     f"/OUT:{native / 'zarlib_jni.dll'}",
@@ -914,10 +914,10 @@ def java_bindings(module: str, system: str) -> None:
             copy_required(ROOT / "target/release/czarlib.dll", native)
             env["PATH"] = str(native) + os.pathsep + env["PATH"]
         else:
-            command(["sh", "./jzarlib-jni/build-native.sh"])
+            command(["sh", "./bindings/jzarlib-jni/build-native.sh"])
     command(
         ["mvn", "--batch-mode", "--no-transfer-progress", "verify"],
-        cwd=ROOT / module,
+        cwd=ROOT / "bindings" / module,
         env=env,
     )
     with tempfile.TemporaryDirectory(prefix="zar-ci-java-") as temp:
@@ -927,7 +927,7 @@ def java_bindings(module: str, system: str) -> None:
             "Windows": "windows-latest",
         }[system]
         stage = Path(temp) / f"{module}-{runner}"
-        copy_required(one_file(ROOT / module / "target", f"{module}-*.jar"), stage)
+        copy_required(one_file(ROOT / "bindings" / module / "target", f"{module}-*.jar"), stage)
         lib = {
             "Linux": "libczarlib.so",
             "Darwin": "libczarlib.dylib",
@@ -940,7 +940,7 @@ def java_bindings(module: str, system: str) -> None:
                 "Darwin": "libzarlib_jni.dylib",
                 "Windows": "zarlib_jni.dll",
             }[system]
-            copy_required(ROOT / module / "target/native" / jni, stage)
+            copy_required(ROOT / "bindings" / module / "target/native" / jni, stage)
         DIST.mkdir(parents=True, exist_ok=True)
         copy_required(one_file(stage, "*.jar"), DIST / stage.name)
         for library in stage.iterdir():
@@ -1017,7 +1017,7 @@ def windows_nuget(arch: str, target: str) -> None:
             [
                 "dotnet",
                 "pack",
-                "csharpzarlib/ZarLib/ZarLib.csproj",
+                "bindings/csharpzarlib/ZarLib/ZarLib.csproj",
                 "--configuration",
                 "Release",
                 "--output",
@@ -1043,7 +1043,7 @@ def wheels(overrides: dict[str, str]) -> None:
         command(
             [maturin, "build", "--release", "--out", temp, "--interpreter"]
             + interpreters,
-            cwd=ROOT / "pyzarlib",
+            cwd=ROOT / "bindings/pyzarlib",
             env=env,
         )
         files = list(Path(temp).glob("*.whl"))
@@ -1058,7 +1058,7 @@ def wheels(overrides: dict[str, str]) -> None:
 def sdist() -> None:
     maturin = require("maturin")
     with tempfile.TemporaryDirectory(prefix="zar-ci-sdist-") as temp:
-        command([maturin, "sdist", "--out", temp], cwd=ROOT / "pyzarlib")
+        command([maturin, "sdist", "--out", temp], cwd=ROOT / "bindings/pyzarlib")
         copy_required(one_file(Path(temp), "*.tar.gz"), DIST)
 
 
@@ -1146,7 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
     if linux:
         def lua_tests() -> None:
             command(["cargo", "build", "--locked", "-p", "czarlib"])
-            command(["make", "-C", "luazarlib", "test"])
+            command(["make", "-C", "bindings/luazarlib", "test"])
 
         runner.run("luazarlib", lua_tests)
     else:

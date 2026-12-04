@@ -71,7 +71,7 @@ the matching Linux musl build. Other matrix entries are explicitly reported as
 skipped; run the script on each CI host to cover the full matrix.
 The Go tests build the C library in `target/debug`, matching the wrapper's
 configured cgo linker and runtime search paths.
-The Lua job requires its [dependencies](luazarlib/README.md#requirements-and-build).
+The Lua job requires its [dependencies](bindings/luazarlib/README.md#requirements-and-build).
 The isolated X11 tests require the separate Xvfb command above.
 GitHub checkout, artifact reuse, uploads, and publication are not performed.
 Linux wheels are built on the host rather than in the CI manylinux container,
@@ -131,9 +131,9 @@ release assets, update the Scoop and Chocolatey checksums with
 | [`doc/`](doc/) | Archive format, library developer guide, and benchmark reports |
 | [`zarlib-cli/README.md`](zarlib-cli/README.md), [`zarlib-gui/README.md`](zarlib-gui/README.md) | CLI and desktop application |
 | [`zarlib/`](zarlib/) | Core archive library |
-| [`pyzarlib/README.md`](pyzarlib/README.md), [`czarlib/README.md`](czarlib/README.md), [`cxxzarlib/README.md`](cxxzarlib/README.md), [`gozarlib/README.md`](gozarlib/README.md), [`luazarlib/README.md`](luazarlib/README.md) | Python, C, C++, Go, and Lua bindings |
-| [`jzarlib-jni/README.md`](jzarlib-jni/README.md), [`jzarlib-ffm/README.md`](jzarlib-ffm/README.md), [`csharpzarlib/README.md`](csharpzarlib/README.md) | Java and C# bindings |
-| [`wasizarlib/README.md`](wasizarlib/README.md), [`wasizarlib/nodejs/README.md`](wasizarlib/nodejs/README.md) | WASI component and Node.js package |
+| [`bindings/pyzarlib/README.md`](bindings/pyzarlib/README.md), [`bindings/czarlib/README.md`](bindings/czarlib/README.md), [`bindings/cxxzarlib/README.md`](bindings/cxxzarlib/README.md), [`bindings/gozarlib/README.md`](bindings/gozarlib/README.md), [`bindings/luazarlib/README.md`](bindings/luazarlib/README.md) | Python, C, C++, Go, and Lua bindings |
+| [`bindings/jzarlib-jni/README.md`](bindings/jzarlib-jni/README.md), [`bindings/jzarlib-ffm/README.md`](bindings/jzarlib-ffm/README.md), [`bindings/csharpzarlib/README.md`](bindings/csharpzarlib/README.md) | Java and C# bindings |
+| [`bindings/wasizarlib/README.md`](bindings/wasizarlib/README.md), [`bindings/wasizarlib/nodejs/README.md`](bindings/wasizarlib/nodejs/README.md) | WASI component and Node.js package |
 | [`apps/zcopy/README.md`](apps/zcopy/README.md) | Network copy tool |
 | [`zarmount/README.md`](zarmount/README.md) | Linux read-only FUSE mount |
 | [`packaging/README.md`](packaging/README.md) | Platform packaging |

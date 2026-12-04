@@ -39,7 +39,7 @@ jobs:
             exit 1
           fi
           workspace_version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' Cargo.toml)
-          python_version=$(sed -n '/^\[project\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' pyzarlib/pyproject.toml)
+          python_version=$(sed -n '/^\[project\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' bindings/pyzarlib/pyproject.toml)
           if [[ "$TAG" != "$workspace_version" || "$TAG" != "$python_version" ]]; then
             echo "Tag $TAG must match workspace ($workspace_version) and Python ($python_version) versions" >&2
             exit 1
@@ -134,26 +134,26 @@ jobs:
           if-no-files-found: error
       - name: Run C API integration tests
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -I czarlib/include \
-            czarlib/tests/test_c_api.c -L target/debug -lczarlib \
+          cc -std=c11 -Wall -Wextra -Werror -I bindings/czarlib/include \
+            bindings/czarlib/tests/test_c_api.c -L target/debug -lczarlib \
             -Wl,-rpath,"$PWD/target/debug" -pthread -o /tmp/czarlib-test
           /tmp/czarlib-test
       - name: Exercise C and C++ streaming
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -I czarlib/include \
-            czarlib/examples/stream.c -L target/debug -lczarlib \
+          cc -std=c11 -Wall -Wextra -Werror -I bindings/czarlib/include \
+            bindings/czarlib/examples/stream.c -L target/debug -lczarlib \
             -Wl,-rpath,"$PWD/target/debug" -o /tmp/czarlib-stream
           /tmp/czarlib-stream README.md /tmp/czarlib-stream.zar README.md /tmp/czarlib-stream-output
           cmp README.md /tmp/czarlib-stream-output
           cargo build --locked -p cxxzarlib
-          c++ -std=c++14 -Wall -Wextra -Werror -I cxxzarlib/include \
-            cxxzarlib/tests/test_stream.cpp target/debug/libcxxzarlib.a \
+          c++ -std=c++14 -Wall -Wextra -Werror -I bindings/cxxzarlib/include \
+            bindings/cxxzarlib/tests/test_stream.cpp target/debug/libcxxzarlib.a \
             -ldl -lpthread -lm -o /tmp/cxxzarlib-stream-test
           /tmp/cxxzarlib-stream-test
       - name: Build and exercise C zarc example
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -I czarlib/include \
-            czarlib/examples/zarc.c -L target/debug -lczarlib \
+          cc -std=c11 -Wall -Wextra -Werror -I bindings/czarlib/include \
+            bindings/czarlib/examples/zarc.c -L target/debug -lczarlib \
             -Wl,-rpath,"$PWD/target/debug" -o /tmp/zarc-c
           /tmp/zarc-c --help
           temp_dir="$(mktemp -d)"
@@ -224,31 +224,31 @@ jobs:
         with:
           node-version: "22"
       - name: Install Node.js package dependencies
-        working-directory: wasizarlib/nodejs
+        working-directory: bindings/wasizarlib/nodejs
         run: npm ci --include=optional
       - name: Transpile component and run Node.js tests
-        working-directory: wasizarlib/nodejs
+        working-directory: bindings/wasizarlib/nodejs
         run: |
-          ./node_modules/.bin/jco transpile ../../target/wasm32-wasip2/release/wasizarlib-legacy.wasm --instantiation async --out-dir dist/legacy
+          ./node_modules/.bin/jco transpile ../../../target/wasm32-wasip2/release/wasizarlib-legacy.wasm --instantiation async --out-dir dist/legacy
           node legacy-smoke.mjs
           rm -rf dist/legacy
           npm run build:js
           npm test
       - name: Package Node.js module
-        working-directory: wasizarlib/nodejs
+        working-directory: bindings/wasizarlib/nodejs
         run: |
-          mkdir -p ../../target/wasizarlib-node
-          npm pack --pack-destination ../../target/wasizarlib-node
+          mkdir -p ../../../target/wasizarlib-node
+          npm pack --pack-destination ../../../target/wasizarlib-node
       - name: Package component
         run: |
           mkdir -p dist/wasizarlib
           mkdir -p dist/wasizarlib/wit
           cp target/wasm32-wasip2/release/wasizarlib-legacy.wasm dist/wasizarlib/wasizarlib.wasm
           cp target/wasm32-wasip2/release/wasizarlib.wasm dist/wasizarlib/wasizarlib-streaming.wasm
-          cp wasizarlib/README.md dist/wasizarlib/
-          cp wasizarlib/wit/world.wit dist/wasizarlib/wit/
+          cp bindings/wasizarlib/README.md dist/wasizarlib/
+          cp bindings/wasizarlib/wit/world.wit dist/wasizarlib/wit/
           mkdir -p dist/wasizarlib/wit/legacy
-          cp wasizarlib/wit/legacy/world.wit dist/wasizarlib/wit/legacy/
+          cp bindings/wasizarlib/wit/legacy/world.wit dist/wasizarlib/wit/legacy/
           cp target/wasizarlib-node/*.tgz dist/wasizarlib/
           tar -C dist -czf dist/wasizarlib-wasip2.tar.gz wasizarlib
       - name: Upload component
@@ -292,7 +292,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install Python test tools
-        working-directory: pyzarlib
+        working-directory: bindings/pyzarlib
         run: |
           python -m venv .venv
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
@@ -300,10 +300,10 @@ jobs:
           source .venv/bin/activate
           python -m pip install --upgrade pip maturin pytest
       - name: Build and install extension
-        working-directory: pyzarlib
+        working-directory: bindings/pyzarlib
         run: maturin develop --release
       - name: Run Python tests
-        working-directory: pyzarlib
+        working-directory: bindings/pyzarlib
         run: |
           if [[ "${{ matrix.free_threaded }}" == "true" ]]; then
             PYTHON_GIL=0 python -Wd -m pytest
@@ -330,7 +330,7 @@ jobs:
           name: czarlib-debug-linux-x86_64
           path: target/debug
       - name: Test C# wrapper
-        run: dotnet test csharpzarlib/ZarLib.Tests/ZarLib.Tests.csproj --configuration Release
+        run: dotnet test bindings/csharpzarlib/ZarLib.Tests/ZarLib.Tests.csproj --configuration Release
 
   csharp-pack-windows:
     name: Pack ZarLib (${{ matrix.arch.name }})
@@ -383,7 +383,7 @@ jobs:
         shell: pwsh
         run: |
           $nativeLibrary = Join-Path $PWD "target/${{ matrix.arch.rust-target }}/release/czarlib.dll"
-          dotnet pack csharpzarlib/ZarLib/ZarLib.csproj --configuration Release --output artifacts `
+          dotnet pack bindings/csharpzarlib/ZarLib/ZarLib.csproj --configuration Release --output artifacts `
             -p:PackageId=ZarLib.${{ matrix.arch.name }} `
             -p:RuntimeIdentifier=${{ matrix.arch.rid }} `
             -p:NativeLibraryPath="$nativeLibrary"
@@ -477,27 +477,27 @@ jobs:
           }
       - name: Build JNI library (Linux)
         if: matrix.module == 'jzarlib-jni' && runner.os == 'Linux'
-        run: sh jzarlib-jni/build-native.sh --skip-czarlib-build
+        run: sh bindings/jzarlib-jni/build-native.sh --skip-czarlib-build
       - name: Build JNI library (macOS)
         if: matrix.module == 'jzarlib-jni' && runner.os == 'macOS'
-        run: sh jzarlib-jni/build-native.sh --skip-czarlib-build
+        run: sh bindings/jzarlib-jni/build-native.sh --skip-czarlib-build
       - name: Build JNI library (Windows)
         if: matrix.module == 'jzarlib-jni' && runner.os == 'Windows'
         shell: pwsh
         run: |
-          $project = Join-Path $PWD 'jzarlib-jni'
+          $project = Join-Path $PWD 'bindings/jzarlib-jni'
           $native = Join-Path $project 'target/native'
           New-Item -ItemType Directory -Force -Path $native | Out-Null
           $jdkInclude = Join-Path $env:JAVA_HOME 'include'
           $jniHeader = Join-Path $jdkInclude 'win32'
           $cSources = Join-Path $project 'src/main/c/jzarlib_jni.c'
-          $cHeaders = Join-Path $PWD 'czarlib/include'
+          $cHeaders = Join-Path $PWD 'bindings/czarlib/include'
           $importLibrary = Join-Path $PWD 'target/release/czarlib.dll.lib'
           cl.exe /nologo /O2 /W4 /WX /LD "/I$jdkInclude" "/I$jniHeader" "/I$cHeaders" $cSources $importLibrary /link "/OUT:$native/zarlib_jni.dll"
           Copy-Item (Join-Path $PWD 'target/release/czarlib.dll') $native
           Add-Content -Path $env:GITHUB_PATH -Value $native
       - name: Test and package Java JAR
-        working-directory: ${{ matrix.module }}
+        working-directory: bindings/${{ matrix.module }}
         run: mvn --batch-mode --no-transfer-progress verify
       - name: Stage Linux distribution
         if: runner.os == 'Linux'
@@ -510,7 +510,7 @@ jobs:
           if [ "$MODULE" = jzarlib-ffm ]; then
             cp target/release/libczarlib.so "dist/$MODULE/"
           else
-            cp jzarlib-jni/target/native/libzarlib_jni.so target/release/libczarlib.so "dist/$MODULE/"
+            cp bindings/jzarlib-jni/target/native/libzarlib_jni.so target/release/libczarlib.so "dist/$MODULE/"
           fi
       - name: Stage macOS distribution
         if: runner.os == 'macOS'
@@ -523,7 +523,7 @@ jobs:
           if [ "$MODULE" = jzarlib-ffm ]; then
             cp target/release/libczarlib.dylib "dist/$MODULE/"
           else
-            cp jzarlib-jni/target/native/libzarlib_jni.dylib target/release/libczarlib.dylib "dist/$MODULE/"
+            cp bindings/jzarlib-jni/target/native/libzarlib_jni.dylib target/release/libczarlib.dylib "dist/$MODULE/"
           fi
       - name: Smoke test macOS JNI distribution
         if: runner.os == 'macOS' && matrix.module == 'jzarlib-jni'
@@ -553,7 +553,7 @@ jobs:
           if ($env:MODULE -eq 'jzarlib-ffm') {
             Copy-Item 'target/release/czarlib.dll' $dist
           } else {
-            Copy-Item 'jzarlib-jni/target/native/zarlib_jni.dll', 'target/release/czarlib.dll' $dist
+            Copy-Item 'bindings/jzarlib-jni/target/native/zarlib_jni.dll', 'target/release/czarlib.dll' $dist
           }
       - name: Upload Java distribution
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # 7.0.1
@@ -758,12 +758,12 @@ jobs:
           args: --release --out dist --interpreter 3.11 3.12 3.13 3.14 3.15
           manylinux: ${{ matrix.platform.manylinux || 'auto' }}
           docker-options: -e RUSTFLAGS -e CFLAGS -e CXXFLAGS
-          working-directory: pyzarlib
+          working-directory: bindings/pyzarlib
       - name: Upload wheel artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # 7.0.1
         with:
           name: pyzarlib-wheels-${{ matrix.platform.name }}
-          path: pyzarlib/dist/*.whl
+          path: bindings/pyzarlib/dist/*.whl
           if-no-files-found: error
 
   release-sdist:
@@ -782,12 +782,12 @@ jobs:
           command: sdist
           args: --out dist
           rust-toolchain: stable
-          working-directory: pyzarlib
+          working-directory: bindings/pyzarlib
       - name: Upload source distribution
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # 7.0.1
         with:
           name: pyzarlib-sdist
-          path: pyzarlib/dist/*.tar.gz
+          path: bindings/pyzarlib/dist/*.tar.gz
           if-no-files-found: error
 
   publish-github-release:

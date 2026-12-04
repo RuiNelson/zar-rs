@@ -617,7 +617,7 @@ files can reuse existing blocks regardless of the extension policy.
 
 ## Python bindings
 
-The workspace also includes [pyzarlib](../pyzarlib/README.md), a PyO3 package
+The workspace also includes [pyzarlib](../bindings/pyzarlib/README.md), a PyO3 package
 that exposes high-level create, add, remove, join, check, info, list, and
 extract operations to Python. See its README for build instructions, API
 options, and examples.

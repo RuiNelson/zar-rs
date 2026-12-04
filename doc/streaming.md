@@ -193,11 +193,11 @@ Follow each binding's README for its build and runtime prerequisites.
 ### Python
 
 After building/installing `pyzarlib` as described in its
-[README](../pyzarlib/README.md):
+[README](../bindings/pyzarlib/README.md):
 
 ```sh
-python pyzarlib/examples/tcp_streaming.py server 127.0.0.1 7878 testdata/small_archive.zar
-python pyzarlib/examples/tcp_streaming.py client 127.0.0.1 7878 small_archive/MAINTAINERS output.txt
+python bindings/pyzarlib/examples/tcp_streaming.py server 127.0.0.1 7878 testdata/small_archive.zar
+python bindings/pyzarlib/examples/tcp_streaming.py client 127.0.0.1 7878 small_archive/MAINTAINERS output.txt
 ```
 
 ### C and C++
@@ -207,9 +207,9 @@ Build and run them on Linux:
 
 ```sh
 cargo build -p czarlib -p cxxzarlib
-cc -std=c11 -I czarlib/include czarlib/examples/tcp_streaming.c \
+cc -std=c11 -I bindings/czarlib/include bindings/czarlib/examples/tcp_streaming.c \
   -L target/debug -lczarlib -Wl,-rpath,"$PWD/target/debug" -o target/zar-tcp-c
-c++ -std=c++17 -I cxxzarlib/include cxxzarlib/examples/tcp_streaming.cpp \
+c++ -std=c++17 -I bindings/cxxzarlib/include bindings/cxxzarlib/examples/tcp_streaming.cpp \
   target/debug/libcxxzarlib.a -ldl -lpthread -lm -o target/zar-tcp-cxx
 target/zar-tcp-c server 127.0.0.1 7878 testdata/small_archive.zar
 target/zar-tcp-cxx client 127.0.0.1 7878 small_archive/MAINTAINERS output.txt
@@ -223,8 +223,8 @@ Build `czarlib` first, then from the Go module directory:
 
 ```sh
 cargo build -p czarlib
-cd gozarlib
-go run ./examples/tcp_streaming server 127.0.0.1:7878 ../testdata/small_archive.zar
+cd bindings/gozarlib
+go run ./examples/tcp_streaming server 127.0.0.1:7878 ../../testdata/small_archive.zar
 go run ./examples/tcp_streaming client 127.0.0.1:7878 small_archive/MAINTAINERS output.txt
 ```
 
@@ -235,8 +235,8 @@ Build `czarlib` and ensure it is on the native library search path. On Linux:
 ```sh
 cargo build -p czarlib
 export LD_LIBRARY_PATH="$PWD/target/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-dotnet run --project csharpzarlib/examples/TcpStreaming -- server 127.0.0.1 7878 testdata/small_archive.zar
-dotnet run --project csharpzarlib/examples/TcpStreaming -- client 127.0.0.1 7878 small_archive/MAINTAINERS output.txt
+dotnet run --project bindings/csharpzarlib/examples/TcpStreaming -- server 127.0.0.1 7878 testdata/small_archive.zar
+dotnet run --project bindings/csharpzarlib/examples/TcpStreaming -- client 127.0.0.1 7878 small_archive/MAINTAINERS output.txt
 ```
 
 ### Java
@@ -246,15 +246,15 @@ The following Linux commands use JDK 25+, Maven, and the respective native
 libraries. Run the server and client commands in separate terminals.
 
 ```sh
-./jzarlib-jni/build-native.sh
-mvn -f jzarlib-jni/pom.xml compile
-mkdir -p jzarlib-jni/target/tcp-example
-javac -cp jzarlib-jni/target/classes -d jzarlib-jni/target/tcp-example \
-  examples/tcp-streaming/TcpStreaming.java jzarlib-jni/examples/TcpStreamingJni.java
-java -Dzar.jni.library="$PWD/jzarlib-jni/target/native/libzarlib_jni.so" \
-  -cp jzarlib-jni/target/classes:jzarlib-jni/target/tcp-example TcpStreamingJni \
+./bindings/jzarlib-jni/build-native.sh
+mvn -f bindings/jzarlib-jni/pom.xml compile
+mkdir -p bindings/jzarlib-jni/target/tcp-example
+javac -cp bindings/jzarlib-jni/target/classes -d bindings/jzarlib-jni/target/tcp-example \
+  examples/tcp-streaming/TcpStreaming.java bindings/jzarlib-jni/examples/TcpStreamingJni.java
+java -Dzar.jni.library="$PWD/bindings/jzarlib-jni/target/native/libzarlib_jni.so" \
+  -cp bindings/jzarlib-jni/target/classes:bindings/jzarlib-jni/target/tcp-example TcpStreamingJni \
   server 127.0.0.1 7878 testdata/small_archive.zar
-java -cp jzarlib-jni/target/classes:jzarlib-jni/target/tcp-example TcpStreamingJni \
+java -cp bindings/jzarlib-jni/target/classes:bindings/jzarlib-jni/target/tcp-example TcpStreamingJni \
   client 127.0.0.1 7878 small_archive/MAINTAINERS output.txt
 ```
 
@@ -262,26 +262,26 @@ For FFM:
 
 ```sh
 cargo build --release -p czarlib
-mvn -f jzarlib-ffm/pom.xml compile
-mkdir -p jzarlib-ffm/target/tcp-example
-javac -cp jzarlib-ffm/target/classes -d jzarlib-ffm/target/tcp-example \
-  examples/tcp-streaming/TcpStreaming.java jzarlib-ffm/examples/TcpStreamingFfm.java
+mvn -f bindings/jzarlib-ffm/pom.xml compile
+mkdir -p bindings/jzarlib-ffm/target/tcp-example
+javac -cp bindings/jzarlib-ffm/target/classes -d bindings/jzarlib-ffm/target/tcp-example \
+  examples/tcp-streaming/TcpStreaming.java bindings/jzarlib-ffm/examples/TcpStreamingFfm.java
 java --enable-native-access=ALL-UNNAMED -Dzar.library="$PWD/target/release/libczarlib.so" \
-  -cp jzarlib-ffm/target/classes:jzarlib-ffm/target/tcp-example TcpStreamingFfm \
+  -cp bindings/jzarlib-ffm/target/classes:bindings/jzarlib-ffm/target/tcp-example TcpStreamingFfm \
   server 127.0.0.1 7878 testdata/small_archive.zar
-java -cp jzarlib-ffm/target/classes:jzarlib-ffm/target/tcp-example TcpStreamingFfm \
+java -cp bindings/jzarlib-ffm/target/classes:bindings/jzarlib-ffm/target/tcp-example TcpStreamingFfm \
   client 127.0.0.1 7878 small_archive/MAINTAINERS output.txt
 ```
 
 ### Lua
 
-In addition to the [Lua binding prerequisites](../luazarlib/README.md),
+In addition to the [Lua binding prerequisites](../bindings/luazarlib/README.md),
 install LuaSocket for Lua 5.4. Set `LUA_PATH`, `LUA_CPATH`, and
 `LD_LIBRARY_PATH` as shown in that README, then run:
 
 ```sh
-lua5.4 luazarlib/examples/tcp_streaming.lua server 127.0.0.1 7878 testdata/small_archive.zar
-lua5.4 luazarlib/examples/tcp_streaming.lua client 127.0.0.1 7878 small_archive/MAINTAINERS > output.txt
+lua5.4 bindings/luazarlib/examples/tcp_streaming.lua server 127.0.0.1 7878 testdata/small_archive.zar
+lua5.4 bindings/luazarlib/examples/tcp_streaming.lua client 127.0.0.1 7878 small_archive/MAINTAINERS > output.txt
 ```
 
 The Lua client writes to stdout. Shell redirection can overwrite a file and
@@ -289,11 +289,11 @@ leaves partial output on failure; check the command's exit status.
 
 ### Node.js/WASI
 
-Build the [Node adapter](../wasizarlib/nodejs/README.md) first:
+Build the [Node adapter](../bindings/wasizarlib/nodejs/README.md) first:
 
 ```sh
-node wasizarlib/nodejs/examples/tcp-streaming.mjs server 127.0.0.1 7878 testdata/small_archive.zar
-node wasizarlib/nodejs/examples/tcp-streaming.mjs client 127.0.0.1 7878 small_archive/MAINTAINERS output.txt
+node bindings/wasizarlib/nodejs/examples/tcp-streaming.mjs server 127.0.0.1 7878 testdata/small_archive.zar
+node bindings/wasizarlib/nodejs/examples/tcp-streaming.mjs client 127.0.0.1 7878 small_archive/MAINTAINERS output.txt
 ```
 
 Networking is supplied by the Node host, not by the WASI component.

@@ -1,4 +1,4 @@
-dotnet pack csharpzarlib/ZarLib/ZarLib.csproj -c Release \
+dotnet pack bindings/csharpzarlib/ZarLib/ZarLib.csproj -c Release \
   -p:PackageVersion=0.19.0 \
   -o artifacts
 

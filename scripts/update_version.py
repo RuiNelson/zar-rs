@@ -23,12 +23,12 @@ WINGET_FILES = (
 FIXED_FILES = (
     "Cargo.toml",
     "Cargo.lock",
-    "pyzarlib/pyproject.toml",
-    "jzarlib-ffm/pom.xml",
-    "jzarlib-jni/pom.xml",
-    "csharpzarlib/ZarLib/ZarLib.csproj",
-    "wasizarlib/nodejs/package.json",
-    "wasizarlib/nodejs/package-lock.json",
+    "bindings/pyzarlib/pyproject.toml",
+    "bindings/jzarlib-ffm/pom.xml",
+    "bindings/jzarlib-jni/pom.xml",
+    "bindings/csharpzarlib/ZarLib/ZarLib.csproj",
+    "bindings/wasizarlib/nodejs/package.json",
+    "bindings/wasizarlib/nodejs/package-lock.json",
     "packaging/windows/zar-rs.iss",
     "README.md",
     "packaging/README.md",
@@ -194,21 +194,21 @@ def plan_updates(root: Path, version: str) -> dict[Path, str]:
             f'"{name} {old_version}"', f'"{name} {version}"'
         )
 
-    path = root / "pyzarlib/pyproject.toml"
+    path = root / "bindings/pyzarlib/pyproject.toml"
     updated[path] = toml_version(original[path], "project", version)
     for name in ("ffm", "jni"):
-        path = root / f"jzarlib-{name}/pom.xml"
+        path = root / f"bindings/jzarlib-{name}/pom.xml"
         updated[path] = replace_field(
             original[path],
             rf"(<artifactId>jzarlib-{name}</artifactId>\s*<version>)[^<]+(</version>)",
             version,
         )
-    path = root / "csharpzarlib/ZarLib/ZarLib.csproj"
+    path = root / "bindings/csharpzarlib/ZarLib/ZarLib.csproj"
     updated[path] = replace_field(
         original[path], r"(<Version>)[^<]+(</Version>)", version
     )
     for filename in ("package.json", "package-lock.json"):
-        path = root / "wasizarlib/nodejs" / filename
+        path = root / "bindings/wasizarlib/nodejs" / filename
         data = json.loads(original[path])
         data["version"] = version
         if filename == "package-lock.json":

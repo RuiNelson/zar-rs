@@ -2,7 +2,6 @@
 set -eu
 
 cargo build --release -p czarlib
-mvn -f jzarlib-ffm/pom.xml deploy
-
-sh jzarlib-jni/build-native.sh
-mvn -f jzarlib-jni/pom.xml deploy
+mvn -f bindings/jzarlib-ffm/pom.xml deploy
+sh bindings/jzarlib-jni/build-native.sh
+mvn -f bindings/jzarlib-jni/pom.xml deploy

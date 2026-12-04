@@ -1,0 +1,35 @@
+[package]
+name = "czarlib"
+description = "C language bindings for zarlib"
+documentation = "https://github.com/brmmm3/zar-rs/blob/master/bindings/czarlib/README.md"
+homepage = "https://brmmm3.github.io/zar-rs"
+repository = "https://github.com/brmmm3/zar-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+serde_json.workspace = true
+zarlib = { version = "0.19.0", path = "../../zarlib" }
+
+[target.'cfg(windows)'.dependencies]
+mimalloc = { version = "0.1", default-features = false, features = [
+    "win_direct_tls",
+], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+mimalloc = { version = "0.1", default-features = false, features = [
+    "local_dynamic_tls",
+], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
