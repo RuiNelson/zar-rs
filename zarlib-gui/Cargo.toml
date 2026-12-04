@@ -57,7 +57,7 @@ default = ["mimalloc"]
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = [
+eframe = { version = "0.38", path = "../vendor/eframe", default-features = false, features = [
     "clipboard",
     "default_fonts",
     "glow",

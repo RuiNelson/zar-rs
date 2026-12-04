@@ -6581,6 +6581,49 @@ fn opening_encrypted_archive_accepts_per_commit_passwords_and_cancel() {
 }
 
 #[test]
+fn compress_context_opens_add_dialog_after_creating_archive() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first file.txt");
+    let second = directory.path().join("folder");
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::create_dir(&second).unwrap();
+
+    let mut app = ZargApp::from_context_action(
+        ContextAction::CompressToZar,
+        vec![first.clone(), second.clone()],
+        &crate::settings::Settings::default(),
+    )
+    .unwrap();
+    wait_for_worker(&mut app);
+
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert!(!app.read_archive.is_empty());
+    assert_eq!(app.operation.kind, Some(OperationKind::AddToArchive));
+    assert_eq!(app.operation.input_paths, [first, second]);
+
+    click_add_archive_action(&mut app);
+    wait_for_worker(&mut app);
+    assert!(app.report.is_none(), "{:?}", app.report);
+    assert!(app.entries.iter().any(|(path, _)| path == "first file.txt"));
+    assert!(app.entries.iter().any(|(path, _)| path == "folder"));
+}
+
+#[test]
+fn compress_context_rejects_missing_selection() {
+    let settings = crate::settings::Settings::default();
+    assert!(ZargApp::from_context_action(ContextAction::CompressToZar, vec![], &settings).is_err());
+    let directory = tempfile::tempdir().unwrap();
+    assert!(
+        ZargApp::from_context_action(
+            ContextAction::CompressToZar,
+            vec![directory.path().join("missing")],
+            &settings,
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn create_context_action_prefills_archive_path_from_first_selection() {
     let directory = std::env::temp_dir().join(format!(
         "zarg-create-context-test-{}-{}",

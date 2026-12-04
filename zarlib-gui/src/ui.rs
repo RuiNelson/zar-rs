@@ -301,6 +301,7 @@ pub enum ContextAction {
     Create,
     Add,
     CreateNamed,
+    CompressToZar,
     Open,
     ExtractHere,
     ExtractTo,
@@ -1656,6 +1657,7 @@ pub struct ZargApp {
     confirmation: Option<String>,
     pending_archive_switch: Option<ArchiveSwitchAction>,
     pending_switch_after_save: bool,
+    pending_context_add: Option<Vec<PathBuf>>,
     exit_requested: bool,
     extract_here_mode: bool,
     extract_to_mode: bool,
@@ -1798,6 +1800,7 @@ impl Default for ZargApp {
             confirmation: None,
             pending_archive_switch: None,
             pending_switch_after_save: false,
+            pending_context_add: None,
             exit_requested: false,
             extract_here_mode: false,
             extract_to_mode: false,
@@ -2047,14 +2050,23 @@ impl ZargApp {
             return Ok(app);
         }
         match action {
-            ContextAction::Create | ContextAction::Add | ContextAction::CreateNamed => {
+            ContextAction::Create
+            | ContextAction::Add
+            | ContextAction::CreateNamed
+            | ContextAction::CompressToZar => {
                 if paths.is_empty() {
                     return Err("Select one or more files or folders first.".to_owned());
                 }
                 if let Some(path) = paths.iter().find(|path| !path.exists()) {
                     return Err(format!("Selected path does not exist: {}", path.display()));
                 }
-                if action == ContextAction::CreateNamed {
+                if action == ContextAction::CompressToZar {
+                    app.create_default_archive();
+                    if !app.busy {
+                        return Err(app.status);
+                    }
+                    app.pending_context_add = Some(paths);
+                } else if action == ContextAction::CreateNamed {
                     let archive = named_archive_path(&paths[0])?;
                     let mut form = app
                         .new_operation_form(OperationKind::NewArchive, &archive.to_string_lossy());
@@ -2179,6 +2191,7 @@ impl ZargApp {
                     ContextAction::Create
                     | ContextAction::Add
                     | ContextAction::CreateNamed
+                    | ContextAction::CompressToZar
                     | ContextAction::ConvertToZar => {
                         unreachable!()
                     }
@@ -5347,6 +5360,12 @@ impl ZargApp {
                             } else {
                                 summary.clone()
                             };
+                            if let Some(paths) = self.pending_context_add.take() {
+                                self.show_operation(OperationKind::AddToArchive);
+                                if self.operation.kind == Some(OperationKind::AddToArchive) {
+                                    self.operation.input_paths = paths;
+                                }
+                            }
                             if switch_after_save
                                 && let Some(action) = self.pending_archive_switch.take()
                             {
@@ -5360,6 +5379,7 @@ impl ZargApp {
                             }
                         }
                         Err(error) => {
+                            self.pending_context_add = None;
                             if switch_after_save {
                                 self.pending_archive_switch = None;
                             }
@@ -5388,6 +5408,7 @@ impl ZargApp {
         if disconnected {
             self.busy = false;
             self.worker = None;
+            self.pending_context_add = None;
             self.open_password_dialog = None;
             if self.pending_switch_after_save {
                 self.pending_archive_switch = None;
