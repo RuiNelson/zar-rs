@@ -1,5 +1,10 @@
 # jzarlib-ffm
 
+`ZarLibrary.removeArchiveCommits(archive, commits, output, password, passwords)`
+removes selected commit IDs and returns whether retained history was replayed.
+`output` and the default password may be null; passwords are byte arrays and
+may contain arbitrary bytes. Callers must clear their own password arrays.
+
 `jzarlib-ffm` is the Java Foreign Function & Memory API binding to `czarlib`. It
 requires Java 25 or newer and exposes the JSON operations for create, add,
 remove, custom metadata, join, undo, encrypt/decrypt commit ranges, check, info,

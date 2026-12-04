@@ -68,12 +68,24 @@ cc -std=c11 -Wall -Wextra -Werror -I bindings/czarlib/include \
 The example overwrites the archive and output files. Its `fseek` adapter
 rejects offsets outside the platform's `long` range.
 
+`czarlib_compressed_stream_new` creates a stateful transport over callbacks;
+use its read, write, flush, block-ID and free functions for compressed
+bidirectional streams. Callback contexts must outlive the handle and callers
+must serialize access. Free does not flush. Flush before waiting for a peer or
+freeing the handle. Resume requires caller-coordinated acknowledgements and
+replay of identical blocks; the transport does not authenticate or encrypt
+data. See the [header](./include/czarlib.h) and the
+[streaming guide](../../doc/streaming.md) for the full contract.
+
 ## C ABI and error handling
 
 `remove_archive_commits` accepts `archive`, an array of commit IDs in `commits`,
 optional `output`, and optional `password`/`passwords`. It returns
 `{"replay_validated": true}` when all retained headers were replayed. Without
 `output`, the input archive is replaced; referenced commits cannot be removed.
+The typed `czarlib_remove_archive_commits` ABI accepts arbitrary password bytes,
+including NUL and non-UTF-8 values. See the header for pointer ownership and
+error handling.
 
 Call `czarlib_execute_json(operation, request_json, &response, &error)`. On
 success it returns `0` and sets `response` to an allocated JSON string. On

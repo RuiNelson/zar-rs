@@ -34,12 +34,20 @@ interface operations {
         commit: string,
         password: string,
     }
+    record commit-password-bytes {
+        commit: string,
+        password: list<u8>,
+    }
     /// Execute any operation supported by the czarlib JSON API.
     ///
     /// The request is a JSON object and the response is a JSON value.
     /// Archive paths are resolved against the WASI runtime's preopened
     /// directories.
     execute: func(operation: string, request-json: string) -> result<string, string>;
+
+    /// Remove selected commits. Returns whether all retained headers were replayed.
+    /// Without output, the source is replaced. Passwords may contain arbitrary bytes.
+    remove-archive-commits: func(archive: string, commits: list<string>, output: option<string>, password: option<list<u8>>, passwords: list<commit-password-bytes>) -> result<bool, string>;
 
     /// Archive handle must be seekable, writable, and initially empty.
     create-from-streams: func(archive: u32, inputs: list<stream-input>, options: create-options) -> result<_, string>;

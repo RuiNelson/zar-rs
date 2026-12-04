@@ -1,6 +1,7 @@
 """Python bindings for ZAR archive operations."""
 
 from ._pyzarlib import (
+    CompressedStream,
     add_archive,
     check_archive,
     create_archive,
@@ -25,6 +26,7 @@ from ._pyzarlib import (
 )
 
 __all__ = [
+    "CompressedStream",
     "add_archive",
     "check_archive",
     "create_archive",

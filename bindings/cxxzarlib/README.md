@@ -108,6 +108,14 @@ The `zarc.cpp` example provides command-style use with `create|c`, `add|a`,
 
 ## API
 
+`cxxzarlib::CompressedStream` in `cxxzarlib/stream.hpp` wraps caller-owned
+input and/or output streams. `read` and `write` may make partial progress;
+`flush` emits buffered blocks and flushes the output. Destruction does not
+flush. Streams must outlive the wrapper, and calls must be serialized.
+Block IDs support caller-coordinated resume at block boundaries; legacy mode
+does not provide IDs. Checksums do not authenticate or encrypt the data.
+See the [streaming guide](../../doc/streaming.md) for recovery requirements.
+
 The generated header declares:
 
 ```cpp

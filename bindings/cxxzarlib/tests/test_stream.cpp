@@ -53,6 +53,11 @@ protected:
     }
 };
 
+class FailFlushBuffer : public std::stringbuf {
+protected:
+    int sync() override { return -1; }
+};
+
 template <typename F>
 void expect_error(F &&function, const std::string &expected = "") {
     try {
@@ -133,5 +138,61 @@ int main() {
         std::ostringstream ignored;
         cxxzarlib::extract_single_file_to_writer(non_seekable_input, "file", ignored);
     }, "seek failed");
+
+    std::stringstream wire(std::ios::in | std::ios::out | std::ios::binary);
+    cxxzarlib::StreamBlockId first{}, next{}, read_id{};
+    {
+        cxxzarlib::CompressedStream writer(nullptr, &wire);
+        assert(!writer.last_written_block(first));
+        assert(writer.write("first", 5) == 5);
+        writer.flush();
+        assert(writer.last_written_block(first) && first.block_index == 0);
+        assert(writer.next_write_block(next) && next.block_index == 1);
+        assert(first.stream_id == next.stream_id);
+        expect_error([&] { writer.read(nullptr, 0); }, "no read callback");
+    }
+    {
+        cxxzarlib::CompressedStream writer(nullptr, &wire, false, &next);
+        assert(writer.write("second", 6) == 6);
+        writer.flush();
+    }
+    wire.seekg(0);
+    char decoded[8] = {};
+    {
+        cxxzarlib::CompressedStream reader(&wire, nullptr);
+        assert(reader.read(decoded, 2) == 2);
+        assert(!reader.last_read_block(read_id));
+        assert(reader.read(decoded + 2, 6) == 3);
+        assert(std::string(decoded, 5) == "first");
+        assert(reader.last_read_block(read_id) && read_id.stream_id == first.stream_id
+               && read_id.block_index == first.block_index);
+        expect_error([&] { reader.write("x", 1); }, "no write callback");
+    }
+    {
+        cxxzarlib::CompressedStream reader(&wire, nullptr, false, nullptr, &next);
+        assert(reader.read(decoded, sizeof(decoded)) == 6);
+        assert(std::string(decoded, 6) == "second");
+    }
+    std::stringstream legacy(std::ios::in | std::ios::out | std::ios::binary);
+    {
+        cxxzarlib::CompressedStream writer(nullptr, &legacy, true);
+        assert(writer.write("legacy", 6) == 6);
+        writer.flush();
+        assert(!writer.last_written_block(first));
+    }
+    legacy.seekg(0);
+    {
+        cxxzarlib::CompressedStream reader(&legacy, nullptr, true);
+        assert(reader.read(decoded, sizeof(decoded)) == 6);
+        assert(std::string(decoded, 6) == "legacy");
+        assert(!reader.last_read_block(read_id));
+    }
+    FailFlushBuffer flush_buffer;
+    std::ostream flush_output(&flush_buffer);
+    cxxzarlib::CompressedStream failing_flush(nullptr, &flush_output);
+    expect_error([&] { failing_flush.flush(); }, "output stream flush failed");
+    expect_error([&] { failing_flush.flush(); }, "resume on a new stream");
+    expect_error([&] { cxxzarlib::CompressedStream invalid(nullptr, nullptr); });
+    expect_error([&] { cxxzarlib::CompressedStream invalid(&legacy, nullptr, true, &next); });
     std::cout << "C++ streaming tests passed\n";
 }

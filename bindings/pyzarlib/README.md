@@ -25,6 +25,25 @@ passwords=None)` removes selected commit IDs and returns whether all retained
 headers were replay-validated. It replaces the input unless `output` is given.
 Referenced commits cannot be removed.
 
+## Compressed transports
+
+`CompressedStream(stream, *, legacy=False, next_write=None, next_read=None)`
+wraps a caller-owned binary transport with checksummed compressed blocks.
+`write(data)` may accept only part of its input; `read(size)` returns at most
+one MiB. Call `flush()` before waiting for a peer; it also flushes the
+underlying object. `finish()` flushes and returns that object without closing
+it, discards unread decoded data, and makes the wrapper unusable even if
+flushing fails. The wrapped object must provide the relevant `read`, `write`,
+and `flush` methods.
+
+`last_written_block()`, `last_read_block()`, and `next_write_block()` return
+`None` or `(stream_id, block_index)`, where the ID is 16 bytes. Pass the next
+IDs to a new wrapper to resume at block boundaries. Resume requires the caller
+to coordinate acknowledgements and replay identical data; it does not reconnect
+automatically. `legacy=True` selects the older format without IDs or resume.
+Checksums detect corruption but do not encrypt or authenticate the transport.
+See the [streaming guide](../../doc/streaming.md) for recovery limitations.
+
 `create_archive` and `add_archive` accept optional `commit_name` and
 `commit_description` keywords. Use `update_commit_details(archive, commit,
 name=..., description=..., remove_name=False, remove_description=False,

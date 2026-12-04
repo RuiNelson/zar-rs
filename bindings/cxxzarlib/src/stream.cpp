@@ -69,6 +69,18 @@ int write_stream(void *opaque, const unsigned char *buffer, std::size_t length,
     }
 }
 
+int flush_stream(void *opaque) noexcept {
+    auto &ctx = *static_cast<Context *>(opaque);
+    try {
+        ctx.output->flush();
+        if (*ctx.output) return 0;
+        ctx.error = "output stream flush failed";
+    } catch (...) {
+        ctx.error = "output stream flush failed or threw an exception";
+    }
+    return 1;
+}
+
 int seek_stream(void *opaque, std::int32_t origin, std::int64_t offset,
                 std::uint64_t *position) noexcept {
     auto &ctx = *static_cast<Context *>(opaque);
@@ -179,6 +191,97 @@ std::uint64_t extract_single_file_to_writer(std::istream &archive,
         &written, &error);
     check_result(status, error, archive_ctx, &output_ctx, nullptr);
     return written;
+}
+
+struct CompressedStream::Impl {
+    Context context;
+    czarlib_compressed_stream *handle = nullptr;
+
+    ~Impl() { czarlib_compressed_stream_free(handle); }
+
+    void check(int status, char *error) {
+        check_result(status, error, context, nullptr, nullptr);
+    }
+};
+
+CompressedStream::CompressedStream(std::istream *input, std::ostream *output,
+                                 bool legacy, const StreamBlockId *next_write,
+                                 const StreamBlockId *next_read)
+    : impl_(new Impl) {
+    impl_->context.input = input;
+    impl_->context.output = output;
+    const czarlib_stream transport = {
+        &impl_->context, input ? read_stream : nullptr,
+        output ? write_stream : nullptr, nullptr};
+    czarlib_stream_block_id write_id = {}, read_id = {};
+    if (next_write) {
+        std::copy(next_write->stream_id.begin(), next_write->stream_id.end(), write_id.stream_id);
+        write_id.block_index = next_write->block_index;
+    }
+    if (next_read) {
+        std::copy(next_read->stream_id.begin(), next_read->stream_id.end(), read_id.stream_id);
+        read_id.block_index = next_read->block_index;
+    }
+    char *error = nullptr;
+    const int status = czarlib_compressed_stream_new(
+        &transport, output ? flush_stream : nullptr, legacy ? 1 : 0,
+        next_write ? &write_id : nullptr, next_read ? &read_id : nullptr,
+        &impl_->handle, &error);
+    impl_->check(status, error);
+}
+
+CompressedStream::~CompressedStream() = default;
+
+std::size_t CompressedStream::read(void *buffer, std::size_t capacity) {
+    impl_->context.error = nullptr;
+    std::size_t count = 0;
+    char *error = nullptr;
+    const int status = czarlib_compressed_stream_read(
+        impl_->handle, static_cast<unsigned char *>(buffer), capacity, &count, &error);
+    impl_->check(status, error);
+    return count;
+}
+
+std::size_t CompressedStream::write(const void *buffer, std::size_t length) {
+    impl_->context.error = nullptr;
+    std::size_t count = 0;
+    char *error = nullptr;
+    const int status = czarlib_compressed_stream_write(
+        impl_->handle, static_cast<const unsigned char *>(buffer), length, &count, &error);
+    impl_->check(status, error);
+    return count;
+}
+
+void CompressedStream::flush() {
+    impl_->context.error = nullptr;
+    char *error = nullptr;
+    const int status = czarlib_compressed_stream_flush(impl_->handle, &error);
+    impl_->check(status, error);
+}
+
+bool CompressedStream::block_id(int which, StreamBlockId &id) const {
+    impl_->context.error = nullptr;
+    czarlib_stream_block_id value = {};
+    int present = 0;
+    char *error = nullptr;
+    const int status = czarlib_compressed_stream_block_id(
+        impl_->handle, which, &value, &present, &error);
+    impl_->check(status, error);
+    if (present) {
+        std::copy(value.stream_id, value.stream_id + 16, id.stream_id.begin());
+        id.block_index = value.block_index;
+    }
+    return present != 0;
+}
+
+bool CompressedStream::last_written_block(StreamBlockId &id) const {
+    return block_id(0, id);
+}
+bool CompressedStream::last_read_block(StreamBlockId &id) const {
+    return block_id(1, id);
+}
+bool CompressedStream::next_write_block(StreamBlockId &id) const {
+    return block_id(2, id);
 }
 
 } // namespace cxxzarlib

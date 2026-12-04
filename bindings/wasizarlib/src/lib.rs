@@ -78,6 +78,32 @@ mod component {
             super::execute_json(&operation, &request_json)
         }
 
+        fn remove_archive_commits(
+            archive: String,
+            commits: Vec<String>,
+            output: Option<String>,
+            password: Option<Vec<u8>>,
+            passwords: Vec<exports::zar::wasizarlib::operations::CommitPasswordBytes>,
+        ) -> Result<bool, String> {
+            let mut set = PasswordSet::new(password);
+            let mut seen = std::collections::HashSet::new();
+            for entry in passwords {
+                let id = parse_commit_id(&entry.commit).map_err(|error| error.to_string())?;
+                if !seen.insert(id) {
+                    return Err(format!("duplicate password for commit {}", entry.commit));
+                }
+                set.insert_for_commit(id, entry.password);
+            }
+            zarlib::operations::remove_archive_commits_with_passwords(
+                &archive,
+                &commits,
+                output.as_deref(),
+                &set,
+            )
+            .map(|result| result.replay_validated)
+            .map_err(|error| error.to_string())
+        }
+
         fn create_from_streams(
             archive: u32,
             inputs: Vec<exports::zar::wasizarlib::operations::StreamInput>,

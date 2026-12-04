@@ -369,6 +369,109 @@ static void test_undo_retains_first_commit(void) {
         "first commit must be retained");
 }
 
+static void test_remove_selected_commits(void) {
+    write_file("selected-first.txt", "first", 5);
+    write_file("selected-second.txt", "second", 6);
+    char *response = invoke("create_archive",
+        "{\"archive\":\"selected.zar\",\"paths\":[\"selected-first.txt\"]}");
+    czarlib_string_free(response);
+    response = invoke("add_archive",
+        "{\"archive\":\"selected.zar\",\"paths\":[\"selected-second.txt\"]}");
+    czarlib_string_free(response);
+    const char *commits[] = {"00000002"};
+    int validated = -1;
+    char *error = NULL;
+    REQUIRE(czarlib_remove_archive_commits("selected.zar", commits, 1,
+        "selected-output.zar", NULL, NULL, 0, &validated, &error) == 0);
+    REQUIRE(validated == 1 && error == NULL);
+    response = invoke("check_archive", "{\"archive\":\"selected.zar\"}");
+    REQUIRE(strstr(response, "\"commits\":2") != NULL);
+    czarlib_string_free(response);
+    response = invoke("check_archive", "{\"archive\":\"selected-output.zar\"}");
+    REQUIRE(strstr(response, "\"commits\":1") != NULL);
+    czarlib_string_free(response);
+    commits[0] = "bad";
+    REQUIRE(czarlib_remove_archive_commits("selected.zar", commits, 1,
+        NULL, NULL, NULL, 0, &validated, &error) == 1);
+    REQUIRE(validated == 0 && error != NULL);
+    czarlib_string_free(error);
+}
+
+static int transport_read(void *context, unsigned char *buffer, size_t capacity, size_t *count) {
+    FILE *file = context;
+    *count = fread(buffer, 1, capacity > 3 ? 3 : capacity, file);
+    return ferror(file) != 0;
+}
+
+static int transport_write(void *context, const unsigned char *buffer, size_t length, size_t *count) {
+    FILE *file = context;
+    *count = fwrite(buffer, 1, length > 3 ? 3 : length, file);
+    return ferror(file) != 0;
+}
+
+static int transport_flush(void *context) {
+    return fflush(context);
+}
+
+static int failing_flush(void *context) {
+    (void)context;
+    return 7;
+}
+
+static void test_compressed_transport(void) {
+    FILE *file = tmpfile();
+    REQUIRE(file != NULL);
+    czarlib_stream transport = {file, transport_read, transport_write, NULL};
+    czarlib_compressed_stream *handle = NULL;
+    czarlib_stream_block_id first, next, read_id;
+    int present = 0;
+    char *error = NULL;
+    size_t count = 0;
+    unsigned char buffer[10];
+    REQUIRE(czarlib_compressed_stream_new(&transport, transport_flush, 0,
+        NULL, NULL, &handle, &error) == 0);
+    REQUIRE(czarlib_compressed_stream_write(handle, (const unsigned char *)"first", 5,
+        &count, &error) == 0 && count == 5);
+    REQUIRE(czarlib_compressed_stream_flush(handle, &error) == 0);
+    REQUIRE(czarlib_compressed_stream_block_id(handle, 0, &first, &present, &error) == 0);
+    REQUIRE(present && first.block_index == 0);
+    REQUIRE(czarlib_compressed_stream_block_id(handle, 2, &next, &present, &error) == 0);
+    REQUIRE(present && next.block_index == 1 && memcmp(first.stream_id, next.stream_id, 16) == 0);
+    czarlib_compressed_stream_free(handle);
+    REQUIRE(czarlib_compressed_stream_new(&transport, transport_flush, 0,
+        &next, NULL, &handle, &error) == 0);
+    REQUIRE(czarlib_compressed_stream_write(handle, (const unsigned char *)"second", 6,
+        &count, &error) == 0 && count == 6);
+    REQUIRE(czarlib_compressed_stream_flush(handle, &error) == 0);
+    czarlib_compressed_stream_free(handle);
+
+    rewind(file);
+    REQUIRE(czarlib_compressed_stream_new(&transport, transport_flush, 0,
+        NULL, NULL, &handle, &error) == 0);
+    REQUIRE(czarlib_compressed_stream_read(handle, buffer, 2, &count, &error) == 0);
+    REQUIRE(count == 2 && memcmp(buffer, "fi", 2) == 0);
+    REQUIRE(czarlib_compressed_stream_block_id(handle, 1, &read_id, &present, &error) == 0 && !present);
+    REQUIRE(czarlib_compressed_stream_read(handle, buffer, sizeof(buffer), &count, &error) == 0);
+    REQUIRE(count == 3 && memcmp(buffer, "rst", 3) == 0);
+    REQUIRE(czarlib_compressed_stream_block_id(handle, 1, &read_id, &present, &error) == 0);
+    REQUIRE(present && read_id.block_index == first.block_index
+        && memcmp(read_id.stream_id, first.stream_id, 16) == 0);
+    czarlib_compressed_stream_free(handle);
+    REQUIRE(czarlib_compressed_stream_new(&transport, transport_flush, 0,
+        NULL, &next, &handle, &error) == 0);
+    REQUIRE(czarlib_compressed_stream_read(handle, buffer, sizeof(buffer), &count, &error) == 0);
+    REQUIRE(count == 6 && memcmp(buffer, "second", 6) == 0);
+    czarlib_compressed_stream_free(handle);
+
+    REQUIRE(czarlib_compressed_stream_new(&transport, failing_flush, 0,
+        NULL, NULL, &handle, &error) == 0);
+    REQUIRE(czarlib_compressed_stream_flush(handle, &error) == 1);
+    REQUIRE(error != NULL && strstr(error, "flush callback failed") != NULL);
+    czarlib_string_free(error);
+    czarlib_compressed_stream_free(handle);
+    REQUIRE(fclose(file) == 0);
+}
+
 static void test_encrypt_decrypt_commit_range(void) {
     write_file("transform-first.txt", "first", 5);
     write_file("transform-second.txt", "second", 6);
@@ -639,6 +742,8 @@ int main(void) {
     test_add_replace_remove_and_to();
     test_join_and_suffix_preservation();
     test_undo_retains_first_commit();
+    test_remove_selected_commits();
+    test_compressed_transport();
     test_encrypt_decrypt_commit_range();
     test_extract_policies_memory_and_encryption();
     test_concurrent_calls();

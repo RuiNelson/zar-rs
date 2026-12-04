@@ -1145,6 +1145,7 @@ fn toc_dicts(py: Python<'_>, toc: Toc) -> PyResult<Bound<'_, PyList>> {
 
 #[pymodule(gil_used = false)]
 fn _pyzarlib(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<stream::PythonCompressedStream>()?;
     module.add_function(wrap_pyfunction!(create_archive, module)?)?;
     module.add_function(wrap_pyfunction!(
         stream::create_archive_from_streams,

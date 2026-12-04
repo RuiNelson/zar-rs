@@ -5,7 +5,7 @@ use pyo3::types::{PyBool, PyBytes};
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
-use zarlib::operations::{self, StreamEncryption, StreamInput};
+use zarlib::operations::{self, StreamBlockId, StreamEncryption, StreamInput};
 
 type CallbackError = Arc<Mutex<Option<PyErr>>>;
 
@@ -108,6 +108,164 @@ fn finish<T>(result: Result<T, String>, error: &CallbackError) -> PyResult<T> {
         return Err(error);
     }
     result.map_err(runtime_error)
+}
+
+struct PythonTransport(PythonStream);
+
+impl Read for PythonTransport {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for PythonTransport {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.call(|_, object| {
+            object.call_method0("flush")?;
+            Ok(())
+        })
+    }
+}
+
+type PythonBlockId = (Vec<u8>, u32);
+
+fn block_id(value: Option<PythonBlockId>) -> PyResult<Option<StreamBlockId>> {
+    value
+        .map(|(stream_id, block_index)| {
+            let stream_id = stream_id
+                .try_into()
+                .map_err(|_| PyValueError::new_err("stream ID must contain exactly 16 bytes"))?;
+            Ok(StreamBlockId {
+                stream_id,
+                block_index,
+            })
+        })
+        .transpose()
+}
+
+fn python_block_id<'py>(
+    py: Python<'py>,
+    value: Option<StreamBlockId>,
+) -> Option<(Bound<'py, PyBytes>, u32)> {
+    value.map(|id| (PyBytes::new(py, &id.stream_id), id.block_index))
+}
+
+/// A checksummed, compressed, bidirectional transport over a Python binary stream.
+#[pyclass(name = "CompressedStream")]
+pub(crate) struct PythonCompressedStream {
+    stream: Option<operations::CompressedStream<PythonTransport>>,
+    error: CallbackError,
+}
+
+#[pymethods]
+impl PythonCompressedStream {
+    #[new]
+    #[pyo3(signature = (stream, *, legacy = false, next_write = None, next_read = None))]
+    fn new(
+        stream: Py<PyAny>,
+        legacy: bool,
+        next_write: Option<PythonBlockId>,
+        next_read: Option<PythonBlockId>,
+    ) -> PyResult<Self> {
+        if legacy && (next_write.is_some() || next_read.is_some()) {
+            return Err(PyValueError::new_err("legacy streams cannot be resumed"));
+        }
+        let next_write = block_id(next_write)?;
+        let next_read = block_id(next_read)?;
+        let error = Arc::new(Mutex::new(None));
+        let inner = PythonTransport(PythonStream {
+            object: stream,
+            error: error.clone(),
+        });
+        let stream = if legacy {
+            operations::CompressedStream::new_legacy(inner)
+        } else {
+            operations::CompressedStream::resume(inner, next_write, next_read)
+        };
+        Ok(Self {
+            stream: Some(stream),
+            error,
+        })
+    }
+
+    /// Reads up to size bytes. An empty result indicates EOF.
+    fn read<'py>(&mut self, py: Python<'py>, size: usize) -> PyResult<Bound<'py, PyBytes>> {
+        let stream = self
+            .stream
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("stream is finished"))?;
+        let mut bytes = vec![0; size.min(operations::COMPRESSED_STREAM_BLOCK_SIZE)];
+        let result = py.detach(|| stream.read(&mut bytes).map_err(|e| e.to_string()));
+        let count = finish(result, &self.error)?;
+        Ok(PyBytes::new(py, &bytes[..count]))
+    }
+
+    /// Buffers bytes and returns the number accepted; large writes may be partial.
+    fn write(&mut self, py: Python<'_>, data: &[u8]) -> PyResult<usize> {
+        let stream = self
+            .stream
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("stream is finished"))?;
+        let result = py.detach(|| stream.write(data).map_err(|e| e.to_string()));
+        finish(result, &self.error)
+    }
+
+    /// Emits buffered blocks and flushes the underlying transport.
+    fn flush(&mut self, py: Python<'_>) -> PyResult<()> {
+        let stream = self
+            .stream
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("stream is finished"))?;
+        let result = py.detach(|| stream.flush().map_err(|e| e.to_string()));
+        finish(result, &self.error)
+    }
+
+    /// Flushes and returns the underlying object without closing it.
+    fn finish(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let stream = self
+            .stream
+            .take()
+            .ok_or_else(|| PyValueError::new_err("stream is finished"))?;
+        let result = py.detach(|| stream.finish().map_err(|e| e.to_string()));
+        Ok(finish(result, &self.error)?.0.object)
+    }
+
+    fn last_written_block<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(Bound<'py, PyBytes>, u32)>> {
+        let stream = self
+            .stream
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("stream is finished"))?;
+        Ok(python_block_id(py, stream.last_written_block()))
+    }
+
+    fn last_read_block<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(Bound<'py, PyBytes>, u32)>> {
+        let stream = self
+            .stream
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("stream is finished"))?;
+        Ok(python_block_id(py, stream.last_read_block()))
+    }
+
+    fn next_write_block<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(Bound<'py, PyBytes>, u32)>> {
+        let stream = self
+            .stream
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("stream is finished"))?;
+        Ok(python_block_id(py, stream.next_write_block()))
+    }
 }
 
 #[pyfunction]

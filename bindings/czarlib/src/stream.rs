@@ -10,6 +10,7 @@ use zarlib::operations::{self, StreamEncryption, StreamInput};
 type ReadCallback = unsafe extern "C" fn(*mut c_void, *mut u8, usize, *mut usize) -> i32;
 type WriteCallback = unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut usize) -> i32;
 type SeekCallback = unsafe extern "C" fn(*mut c_void, i32, i64, *mut u64) -> i32;
+type FlushCallback = unsafe extern "C" fn(*mut c_void) -> i32;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -102,6 +103,293 @@ impl Seek for CallbackStream {
             ));
         }
         Ok(position)
+    }
+}
+
+struct CallbackTransport {
+    stream: CallbackStream,
+    flush: Option<FlushCallback>,
+}
+
+impl Read for CallbackTransport {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buf)
+    }
+}
+
+impl Write for CallbackTransport {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some(callback) = self.flush {
+            let status = unsafe { callback(self.stream.0.context) };
+            if status != 0 {
+                return Err(callback_error("flush", status));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CStreamBlockId {
+    stream_id: [u8; 16],
+    block_index: u32,
+}
+
+impl From<CStreamBlockId> for operations::StreamBlockId {
+    fn from(value: CStreamBlockId) -> Self {
+        Self {
+            stream_id: value.stream_id,
+            block_index: value.block_index,
+        }
+    }
+}
+
+impl From<operations::StreamBlockId> for CStreamBlockId {
+    fn from(value: operations::StreamBlockId) -> Self {
+        Self {
+            stream_id: value.stream_id,
+            block_index: value.block_index,
+        }
+    }
+}
+
+pub struct CCompressedStream {
+    stream: operations::CompressedStream<CallbackTransport>,
+    readable: bool,
+    writable: bool,
+}
+
+fn initialize_error(error: *mut *mut c_char) -> bool {
+    if error.is_null() || !error.is_aligned() {
+        return false;
+    }
+    unsafe { *error = std::ptr::null_mut() };
+    true
+}
+
+/// # Safety
+/// All pointers, callback contexts, and output slots must satisfy the C header
+/// contract and remain valid until the handle is freed. Calls must be serialized.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn czarlib_compressed_stream_new(
+    transport: *const CStream,
+    flush: Option<FlushCallback>,
+    legacy: i32,
+    next_write: *const CStreamBlockId,
+    next_read: *const CStreamBlockId,
+    result: *mut *mut CCompressedStream,
+    error: *mut *mut c_char,
+) -> i32 {
+    if !initialize_error(error) || result.is_null() || !result.is_aligned() {
+        return 2;
+    }
+    unsafe { *result = std::ptr::null_mut() };
+    if transport.is_null()
+        || !transport.is_aligned()
+        || !(0..=1).contains(&legacy)
+        || (!next_write.is_null() && !next_write.is_aligned())
+        || (!next_read.is_null() && !next_read.is_aligned())
+        || (legacy == 1 && (!next_write.is_null() || !next_read.is_null()))
+    {
+        return 2;
+    }
+    let transport = unsafe { *transport };
+    if (transport.read.is_none() && transport.write.is_none())
+        || (transport.write.is_some() && flush.is_none())
+    {
+        return 2;
+    }
+    finish(
+        catch_unwind(AssertUnwindSafe(|| {
+            let inner = CallbackTransport {
+                stream: CallbackStream(transport),
+                flush,
+            };
+            let wrapped = if legacy == 1 {
+                operations::CompressedStream::new_legacy(inner)
+            } else {
+                operations::CompressedStream::resume(
+                    inner,
+                    unsafe { next_write.as_ref() }.copied().map(Into::into),
+                    unsafe { next_read.as_ref() }.copied().map(Into::into),
+                )
+            };
+            unsafe {
+                *result = Box::into_raw(Box::new(CCompressedStream {
+                    stream: wrapped,
+                    readable: transport.read.is_some(),
+                    writable: transport.write.is_some(),
+                }))
+            };
+            Ok(())
+        })),
+        error,
+    )
+}
+
+/// # Safety
+/// The handle, buffer, and output slots must be valid as documented in the C
+/// header. The handle must not be used concurrently or reentrantly.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn czarlib_compressed_stream_read(
+    stream: *mut CCompressedStream,
+    buffer: *mut u8,
+    capacity: usize,
+    count: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    if !initialize_error(error) || count.is_null() || !count.is_aligned() {
+        return 2;
+    }
+    unsafe { *count = 0 };
+    if stream.is_null()
+        || !stream.is_aligned()
+        || capacity > isize::MAX as usize
+        || (capacity != 0 && buffer.is_null())
+    {
+        return 2;
+    }
+    finish(
+        catch_unwind(AssertUnwindSafe(|| {
+            let buffer = if capacity == 0 {
+                &mut []
+            } else {
+                unsafe { std::slice::from_raw_parts_mut(buffer, capacity) }
+            };
+            let stream = unsafe { &mut *stream };
+            if !stream.readable {
+                return Err("transport has no read callback".into());
+            }
+            let n = stream.stream.read(buffer).map_err(|e| e.to_string())?;
+            unsafe { *count = n };
+            Ok(())
+        })),
+        error,
+    )
+}
+
+/// # Safety
+/// The handle, buffer, and output slots must be valid as documented in the C
+/// header. The handle must not be used concurrently or reentrantly.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn czarlib_compressed_stream_write(
+    stream: *mut CCompressedStream,
+    buffer: *const u8,
+    length: usize,
+    count: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    if !initialize_error(error) || count.is_null() || !count.is_aligned() {
+        return 2;
+    }
+    unsafe { *count = 0 };
+    if stream.is_null()
+        || !stream.is_aligned()
+        || length > isize::MAX as usize
+        || (length != 0 && buffer.is_null())
+    {
+        return 2;
+    }
+    finish(
+        catch_unwind(AssertUnwindSafe(|| {
+            let bytes = if length == 0 {
+                &[]
+            } else {
+                unsafe { std::slice::from_raw_parts(buffer, length) }
+            };
+            let stream = unsafe { &mut *stream };
+            if !stream.writable {
+                return Err("transport has no write callback".into());
+            }
+            let n = stream.stream.write(bytes).map_err(|e| e.to_string())?;
+            unsafe { *count = n };
+            Ok(())
+        })),
+        error,
+    )
+}
+
+/// # Safety
+/// The handle and error slot must be valid as documented in the C header.
+/// The handle must not be used concurrently or reentrantly.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn czarlib_compressed_stream_flush(
+    stream: *mut CCompressedStream,
+    error: *mut *mut c_char,
+) -> i32 {
+    if !initialize_error(error) || stream.is_null() || !stream.is_aligned() {
+        return 2;
+    }
+    finish(
+        catch_unwind(AssertUnwindSafe(|| {
+            unsafe { &mut *stream }
+                .stream
+                .flush()
+                .map_err(|e| e.to_string())
+        })),
+        error,
+    )
+}
+
+/// # Safety
+/// The handle and output slots must be valid as documented in the C header.
+/// The handle must not be used concurrently or reentrantly.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn czarlib_compressed_stream_block_id(
+    stream: *const CCompressedStream,
+    which: i32,
+    id: *mut CStreamBlockId,
+    present: *mut i32,
+    error: *mut *mut c_char,
+) -> i32 {
+    if !initialize_error(error)
+        || id.is_null()
+        || !id.is_aligned()
+        || present.is_null()
+        || !present.is_aligned()
+    {
+        return 2;
+    }
+    unsafe {
+        *id = CStreamBlockId::default();
+        *present = 0;
+    }
+    if stream.is_null() || !stream.is_aligned() || !(0..=2).contains(&which) {
+        return 2;
+    }
+    finish(
+        catch_unwind(AssertUnwindSafe(|| {
+            let stream = &unsafe { &*stream }.stream;
+            let value = match which {
+                0 => stream.last_written_block(),
+                1 => stream.last_read_block(),
+                2 => stream.next_write_block(),
+                _ => unreachable!(),
+            };
+            if let Some(value) = value {
+                unsafe {
+                    *id = value.into();
+                    *present = 1;
+                }
+            }
+            Ok(())
+        })),
+        error,
+    )
+}
+
+/// # Safety
+/// The handle must be null or a live handle created by
+/// `czarlib_compressed_stream_new`, not previously freed or in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn czarlib_compressed_stream_free(stream: *mut CCompressedStream) {
+    if !stream.is_null() {
+        unsafe { drop(Box::from_raw(stream)) };
     }
 }
 
@@ -375,6 +663,239 @@ mod tests {
             read: Some(read),
             write: Some(write),
             seek: Some(seek),
+        }
+    }
+
+    unsafe extern "C" fn flush(_context: *mut c_void) -> i32 {
+        0
+    }
+
+    unsafe extern "C" fn invalid_write(
+        _context: *mut c_void,
+        _buffer: *const u8,
+        length: usize,
+        count: *mut usize,
+    ) -> i32 {
+        unsafe { *count = length + 1 };
+        0
+    }
+
+    fn take_error(error: *mut c_char) -> String {
+        assert!(!error.is_null());
+        let message = unsafe { CStr::from_ptr(error) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { crate::czarlib_string_free(error) };
+        message
+    }
+
+    #[test]
+    fn compressed_transport_legacy_and_partial_writes() {
+        let mut cursor = Cursor::new(Vec::new());
+        let transport = stream(&mut cursor);
+        let mut handle = std::ptr::null_mut();
+        let mut error = std::ptr::null_mut();
+        let mut count = 0;
+        let data = vec![42; operations::COMPRESSED_STREAM_BLOCK_SIZE + 13];
+        unsafe {
+            assert_eq!(
+                czarlib_compressed_stream_new(
+                    &transport,
+                    Some(flush),
+                    1,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut error,
+                ),
+                0
+            );
+            assert_eq!(
+                czarlib_compressed_stream_write(
+                    handle,
+                    data.as_ptr(),
+                    data.len(),
+                    &mut count,
+                    &mut error,
+                ),
+                0
+            );
+            assert_eq!(count, operations::COMPRESSED_STREAM_BLOCK_SIZE);
+            assert_eq!(
+                czarlib_compressed_stream_write(
+                    handle,
+                    data[count..].as_ptr(),
+                    data.len() - count,
+                    &mut count,
+                    &mut error,
+                ),
+                0
+            );
+            assert_eq!(count, 13);
+            assert_eq!(czarlib_compressed_stream_flush(handle, &mut error), 0);
+            let mut id = CStreamBlockId::default();
+            let mut present = -1;
+            assert_eq!(
+                czarlib_compressed_stream_block_id(handle, 0, &mut id, &mut present, &mut error),
+                0
+            );
+            assert_eq!(present, 0);
+            czarlib_compressed_stream_free(handle);
+            cursor.set_position(0);
+            assert_eq!(
+                czarlib_compressed_stream_new(
+                    &transport,
+                    Some(flush),
+                    1,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut error,
+                ),
+                0
+            );
+            let mut result = vec![0; data.len()];
+            let mut offset = 0;
+            while offset < result.len() {
+                assert_eq!(
+                    czarlib_compressed_stream_read(
+                        handle,
+                        result[offset..].as_mut_ptr(),
+                        result.len() - offset,
+                        &mut count,
+                        &mut error,
+                    ),
+                    0
+                );
+                assert!(count > 0);
+                offset += count;
+            }
+            assert_eq!(result, data);
+            assert_eq!(
+                czarlib_compressed_stream_block_id(handle, 1, &mut id, &mut present, &mut error),
+                0
+            );
+            assert_eq!(present, 0);
+            czarlib_compressed_stream_free(handle);
+        }
+        assert!(error.is_null());
+    }
+
+    #[test]
+    fn compressed_transport_rejects_bad_inputs_and_callbacks() {
+        let mut cursor = Cursor::new(Vec::new());
+        let mut transport = stream(&mut cursor);
+        let mut handle = std::ptr::null_mut();
+        let mut error = std::ptr::null_mut();
+        let mut count = 99;
+        let mut byte = 0;
+        unsafe {
+            assert_eq!(
+                czarlib_compressed_stream_new(
+                    &transport,
+                    None,
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut error,
+                ),
+                2
+            );
+            assert!(handle.is_null() && error.is_null());
+            let resume = CStreamBlockId::default();
+            assert_eq!(
+                czarlib_compressed_stream_new(
+                    &transport,
+                    Some(flush),
+                    1,
+                    &resume,
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut error,
+                ),
+                2
+            );
+            transport.write = None;
+            assert_eq!(
+                czarlib_compressed_stream_new(
+                    &transport,
+                    None,
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut error,
+                ),
+                0
+            );
+            assert_eq!(
+                czarlib_compressed_stream_write(handle, &byte, 1, &mut count, &mut error),
+                1
+            );
+            assert_eq!(count, 0);
+            assert!(take_error(error).contains("no write callback"));
+            count = 99;
+            assert_eq!(
+                czarlib_compressed_stream_read(
+                    handle,
+                    std::ptr::null_mut(),
+                    1,
+                    &mut count,
+                    &mut error
+                ),
+                2
+            );
+            assert_eq!(count, 0);
+            assert!(error.is_null());
+            assert_eq!(
+                czarlib_compressed_stream_read(
+                    handle,
+                    &mut byte,
+                    usize::MAX,
+                    &mut count,
+                    &mut error
+                ),
+                2
+            );
+            let mut id = resume;
+            let mut present = -1;
+            assert_eq!(
+                czarlib_compressed_stream_block_id(handle, 9, &mut id, &mut present, &mut error),
+                2
+            );
+            assert_eq!(present, 0);
+            assert_eq!(id.block_index, 0);
+            czarlib_compressed_stream_free(handle);
+
+            transport.read = None;
+            transport.write = Some(invalid_write);
+            assert_eq!(
+                czarlib_compressed_stream_new(
+                    &transport,
+                    Some(flush),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut error,
+                ),
+                0
+            );
+            assert_eq!(
+                czarlib_compressed_stream_read(handle, &mut byte, 1, &mut count, &mut error),
+                1
+            );
+            assert!(take_error(error).contains("no read callback"));
+            assert_eq!(
+                czarlib_compressed_stream_write(handle, &byte, 1, &mut count, &mut error),
+                0
+            );
+            assert_eq!(czarlib_compressed_stream_flush(handle, &mut error), 1);
+            assert!(take_error(error).contains("out-of-range count"));
+            assert_eq!(czarlib_compressed_stream_flush(handle, &mut error), 1);
+            assert!(take_error(error).contains("resume on a new stream"));
+            czarlib_compressed_stream_free(handle);
         }
     }
 

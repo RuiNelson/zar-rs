@@ -86,6 +86,66 @@ class MarkerError(Exception):
     pass
 
 
+def test_compressed_stream_roundtrip_and_resume():
+    transport = io.BytesIO()
+    writer = pyzarlib.CompressedStream(transport)
+    assert writer.next_write_block() is None
+    assert writer.write(b"first") == 5
+    writer.flush()
+    first = writer.last_written_block()
+    assert first is not None and len(first[0]) == 16 and first[1] == 0
+    next_id = writer.next_write_block()
+    assert next_id == (first[0], 1)
+    assert writer.finish() is transport
+    with pytest.raises(ValueError, match="finished"):
+        writer.write(b"more")
+
+    resumed = pyzarlib.CompressedStream(transport, next_write=next_id)
+    assert resumed.write(b"second") == 6
+    assert resumed.finish() is transport
+
+    transport.seek(0)
+    reader = pyzarlib.CompressedStream(transport)
+    assert reader.read(2) == b"fi"
+    assert reader.last_read_block() is None
+    assert reader.read(100) == b"rst"
+    assert reader.last_read_block() == first
+    resumed_reader = pyzarlib.CompressedStream(transport, next_read=next_id)
+    assert resumed_reader.read(100) == b"second"
+    assert resumed_reader.last_read_block() == next_id
+    assert resumed_reader.read(100) == b""
+
+
+def test_compressed_stream_errors_legacy_and_flush():
+    with pytest.raises(ValueError, match="16 bytes"):
+        pyzarlib.CompressedStream(io.BytesIO(), next_write=(b"short", 0))
+    with pytest.raises(ValueError, match="legacy"):
+        pyzarlib.CompressedStream(io.BytesIO(), legacy=True, next_read=(bytes(16), 0))
+    transport = io.BytesIO()
+    writer = pyzarlib.CompressedStream(transport, legacy=True)
+    writer.write(b"legacy")
+    writer.finish()
+    transport.seek(0)
+    reader = pyzarlib.CompressedStream(transport, legacy=True)
+    assert reader.read(10) == b"legacy"
+    assert reader.last_read_block() is None
+
+    class BrokenFlush(io.BytesIO):
+        def flush(self):
+            raise MarkerError("flush")
+
+    broken = pyzarlib.CompressedStream(BrokenFlush())
+    broken.write(b"data")
+    with pytest.raises(MarkerError, match="flush"):
+        broken.flush()
+    with pytest.raises(RuntimeError, match="transport write failed"):
+        broken.flush()
+
+    damaged = pyzarlib.CompressedStream(io.BytesIO(b"invalid block"))
+    with pytest.raises(RuntimeError):
+        damaged.read(10)
+
+
 class BrokenStream(io.BytesIO):
     def __init__(self, method, value=None, raises=False):
         super().__init__()

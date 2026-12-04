@@ -111,6 +111,22 @@ test("Node.js removes selected commits to a separate archive", async () => {
     assert.equal(JSON.parse(execute("check_archive", JSON.stringify({ archive }))).commits, 2);
     assert.equal(JSON.parse(execute("check_archive", JSON.stringify({ archive: "/data/result.zar" }))).commits, 1);
     assert.throws(() => removeArchiveCommits(archive, ["bad"]));
+    execute("encrypt_archive_commits", JSON.stringify({
+      archive, from_id: "00000002", to_id: "00000002",
+      new_password: "secret", encryption_scope: "header-and-data",
+    }));
+    assert.throws(() => removeArchiveCommits(archive, ["00000001"], { output: "/data/encrypted.zar" }));
+    assert.equal(removeArchiveCommits(archive, ["00000001"], {
+      output: "/data/encrypted.zar", passwords: { "00000002": new TextEncoder().encode("secret") },
+    }), true);
+    assert.throws(() => removeArchiveCommits(archive, ["00000001"], {
+      password: "secret", passwords: { default: "secret" },
+    }), /only once/);
+    assert.throws(() => removeArchiveCommits(archive, ["00000001"], {
+      passwords: { default: null },
+    }), /password must be/);
+    assert.throws(() => removeArchiveCommits(archive, ["00000001"], { passwords: [] }),
+      /passwords must be/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

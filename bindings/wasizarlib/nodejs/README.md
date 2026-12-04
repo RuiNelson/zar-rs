@@ -44,6 +44,8 @@ snapshots and returns the decoded category maps described in the
 `removeArchiveCommits(archive, commits, { output, password, passwords })`
 removes selected commit IDs and returns whether retained history was
 replay-validated. The optional output path leaves the input unchanged.
+Passwords may be strings (UTF-8) or `Uint8Array` values containing arbitrary
+bytes. The `"default"` key in `passwords` is an alternative to `password`.
 
 ## Searching archive files
 

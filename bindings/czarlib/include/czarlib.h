@@ -36,6 +36,35 @@ int czarlib_execute_json(
     char **error_message
 );
 
+typedef struct {
+    const unsigned char *data;
+    size_t length;
+} czarlib_bytes;
+
+typedef struct {
+    const char *commit;
+    czarlib_bytes password;
+} czarlib_commit_password;
+
+/*
+ * Remove selected commit IDs. archive, commit IDs, and optional output are
+ * UTF-8 strings. NULL output replaces the source archive. A NULL default
+ * password means absent; a non-NULL pointer with length zero is an empty
+ * password. Each per-commit password must have non-NULL data even when empty.
+ * The arrays may be NULL only if their respective counts are zero.
+ * Password bytes can contain NUL and need not be UTF-8; they remain caller-owned.
+ *
+ * replay_validated and error_message are required writable, non-aliasing
+ * slots. Both are initialized to zero/NULL. replay_validated is 1 only when
+ * all retained headers were replayed. On error, return codes and error ownership
+ * match czarlib_execute_json.
+ */
+int czarlib_remove_archive_commits(
+    const char *archive, const char *const *commits, size_t commit_count,
+    const char *output, const czarlib_bytes *default_password,
+    const czarlib_commit_password *passwords, size_t password_count,
+    int *replay_validated, char **error_message);
+
 typedef int (*czarlib_read_callback)(void *context, unsigned char *buffer,
                                      size_t capacity, size_t *count);
 typedef int (*czarlib_write_callback)(void *context, const unsigned char *buffer,
@@ -80,6 +109,50 @@ int czarlib_create_archive_from_readers(const czarlib_stream *archive,
 int czarlib_extract_single_file_to_writer(const czarlib_stream *archive,
     const char *path, const czarlib_stream *output, const char *options_json,
     uint64_t *written, char **error_message);
+
+typedef struct czarlib_compressed_stream czarlib_compressed_stream;
+typedef int (*czarlib_flush_callback)(void *context);
+typedef struct {
+    uint8_t stream_id[16];
+    uint32_t block_index;
+} czarlib_stream_block_id;
+
+/*
+ * Stateful compressed transport. The stream callbacks and context are retained
+ * until free; the caller owns them and must keep them valid. At least one of
+ * read/write is required; write also requires flush. Callbacks must not unwind
+ * or reenter the same handle. Calls on one handle must be externally serialized.
+ * The seek callback is unused.
+ *
+ * Set legacy to 1 for the older format (no block IDs); otherwise set it to 0.
+ * Optional next_write and next_read IDs resume identified streams at block
+ * boundaries. They must be NULL for legacy streams. Resume does not reconnect,
+ * acknowledge, or replay data; callers must coordinate and replay identical
+ * blocks themselves.
+ *
+ * Read and write may transfer fewer bytes than requested; a zero read is EOF.
+ * Flush emits buffered data and invokes the underlying flush callback. Free
+ * does not flush, close, or free the caller's transport and discards buffered
+ * data. Explicitly flush before free. Decoded but unread bytes are discarded.
+ * Block IDs are returned via present=0 or present=1 plus id; last_read is set
+ * only after the whole block is delivered. Checksums do not authenticate or
+ * encrypt data. Returns/status/error ownership follow the streaming operations
+ * above; all output slots must be non-NULL and non-aliasing.
+ */
+int czarlib_compressed_stream_new(const czarlib_stream *transport,
+    czarlib_flush_callback flush, int legacy,
+    const czarlib_stream_block_id *next_write, const czarlib_stream_block_id *next_read,
+    czarlib_compressed_stream **result, char **error_message);
+int czarlib_compressed_stream_read(czarlib_compressed_stream *stream,
+    unsigned char *buffer, size_t capacity, size_t *count, char **error_message);
+int czarlib_compressed_stream_write(czarlib_compressed_stream *stream,
+    const unsigned char *buffer, size_t length, size_t *count, char **error_message);
+int czarlib_compressed_stream_flush(czarlib_compressed_stream *stream, char **error_message);
+/* which: 0=last written, 1=last read, 2=next write */
+int czarlib_compressed_stream_block_id(const czarlib_compressed_stream *stream,
+    int which, czarlib_stream_block_id *id, int *present, char **error_message);
+/* NULL is accepted. */
+void czarlib_compressed_stream_free(czarlib_compressed_stream *stream);
 
 /* Free a returned error or JSON response. NULL is accepted. */
 void czarlib_string_free(char *value);

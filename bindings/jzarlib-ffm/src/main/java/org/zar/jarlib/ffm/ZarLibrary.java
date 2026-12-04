@@ -4,6 +4,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.AddressLayout;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
@@ -12,7 +13,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Java 25+ FFM binding to the czarlib JSON operation API. */
@@ -159,6 +163,92 @@ public final class ZarLibrary {
 
     public static String undoArchive(String requestJson) throws ZarException {
         return executeJson("undo_archive", requestJson);
+    }
+
+    /**
+     * Removes selected commit IDs. A null output replaces the source archive.
+     * Returns whether all retained headers were replay-validated. Passwords may
+     * contain arbitrary bytes; callers own and must clear their own arrays.
+     */
+    public static boolean removeArchiveCommits(Path archive, List<String> commits, Path output,
+            byte[] password, Map<String, byte[]> passwords) throws ZarException {
+        Objects.requireNonNull(archive, "archive");
+        var ids = List.copyOf(commits);
+        var passwordEntries = Map.copyOf(passwords);
+        var size = (ValueLayout) LINKER.canonicalLayouts().get("size_t");
+        var bytesLayout = MemoryLayout.structLayout(ADDRESS.withName("data"), size.withName("length"));
+        var entryLayout = MemoryLayout.structLayout(ADDRESS.withName("commit"), bytesLayout.withName("password"));
+        long passwordOffset = entryLayout.byteOffset(MemoryLayout.PathElement.groupElement("password"));
+        List<MemorySegment> secrets = new ArrayList<>();
+        try (Arena arena = Arena.ofConfined()) {
+            try {
+                MemorySegment commitArray = ids.isEmpty() ? MemorySegment.NULL : arena.allocate(ADDRESS, ids.size());
+                for (int i = 0; i < ids.size(); i++) {
+                    commitArray.setAtIndex(ADDRESS, i, strictCString(arena, ids.get(i)));
+                }
+                MemorySegment defaultPassword = password == null ? MemorySegment.NULL
+                        : passwordBytes(arena, bytesLayout, size, password, secrets);
+                MemorySegment entries = passwordEntries.isEmpty() ? MemorySegment.NULL
+                        : arena.allocate(entryLayout, passwordEntries.size());
+                int index = 0;
+                for (var entry : passwordEntries.entrySet()) {
+                    var item = entries.asSlice(index++ * entryLayout.byteSize(), entryLayout.byteSize());
+                    item.set(ADDRESS, 0, strictCString(arena, Objects.requireNonNull(entry.getKey())));
+                    var value = passwordBytes(arena, bytesLayout, size,
+                            Objects.requireNonNull(entry.getValue()), secrets);
+                    MemorySegment.copy(value, 0, item, passwordOffset, bytesLayout.byteSize());
+                }
+                var result = arena.allocate(ValueLayout.JAVA_INT);
+                var errorSlot = arena.allocate(ADDRESS);
+                var call = downcall("czarlib_remove_archive_commits", FunctionDescriptor.of(
+                        ValueLayout.JAVA_INT, ADDRESS, ADDRESS, size, ADDRESS, ADDRESS,
+                        ADDRESS, size, ADDRESS, ADDRESS));
+                var source = strictCString(arena, archive.toString());
+                var destination = output == null ? MemorySegment.NULL : strictCString(arena, output.toString());
+                int status = size.byteSize() == Long.BYTES
+                        ? (int) call.invokeExact(source, commitArray, (long) ids.size(), destination,
+                                defaultPassword, entries, (long) passwordEntries.size(), result, errorSlot)
+                        : (int) call.invokeExact(source, commitArray, ids.size(), destination,
+                                defaultPassword, entries, passwordEntries.size(), result, errorSlot);
+                MemorySegment error = errorSlot.get(ADDRESS, 0);
+                try {
+                    if (status != 0) {
+                        String message = error.equals(MemorySegment.NULL)
+                                ? "czarlib failed with status " + status
+                                : error.reinterpret(Long.MAX_VALUE).getString(0);
+                        throw new ZarException(message);
+                    }
+                    return result.get(ValueLayout.JAVA_INT, 0) != 0;
+                } finally {
+                    if (!error.equals(MemorySegment.NULL)) FREE.invokeExact(error);
+                }
+            } finally {
+                for (var secret : secrets) secret.fill((byte) 0);
+            }
+        } catch (ZarException e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new ZarException("FFM commit removal failed", e);
+        }
+    }
+
+    private static MemorySegment strictCString(Arena arena, String value) throws ZarException {
+        if (value.indexOf('\0') >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(value)) {
+            throw new ZarException("string contains NUL or invalid Unicode");
+        }
+        return arena.allocateFrom(value);
+    }
+
+    private static MemorySegment passwordBytes(Arena arena, MemoryLayout layout, ValueLayout size,
+            byte[] password, List<MemorySegment> secrets) {
+        var buffer = arena.allocate(Math.max(password.length, 1));
+        secrets.add(buffer);
+        MemorySegment.copy(MemorySegment.ofArray(password), 0, buffer, 0, password.length);
+        var result = arena.allocate(layout);
+        result.set(ADDRESS, 0, buffer);
+        if (size.byteSize() == Long.BYTES) result.set(ValueLayout.JAVA_LONG, ADDRESS.byteSize(), password.length);
+        else result.set(ValueLayout.JAVA_INT, ADDRESS.byteSize(), password.length);
+        return result;
     }
 
     public static String encryptArchiveCommits(String requestJson) throws ZarException {

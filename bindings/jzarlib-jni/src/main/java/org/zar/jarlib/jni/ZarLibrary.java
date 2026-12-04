@@ -10,6 +10,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** JNI binding to the czarlib archive APIs. */
@@ -25,6 +26,8 @@ public final class ZarLibrary {
     private ZarLibrary() {}
 
     private static native String[] executeNative(byte[] operation, byte[] requestJson);
+    private static native String removeCommitsNative(byte[] archive, byte[][] commits, byte[] output,
+            byte[] password, byte[][] passwordCommits, byte[][] passwords, int[] validated);
 
     private static native String createFromReadersNative(
             StreamBridge archive, byte[][] paths, StreamBridge[] inputs, byte[] options);
@@ -183,6 +186,33 @@ public final class ZarLibrary {
 
     public static String undoArchive(String requestJson) throws ZarException {
         return executeJson("undo_archive", requestJson);
+    }
+
+    /**
+     * Removes selected commits. A null output replaces the source archive.
+     * Returns whether all retained headers were replay-validated. Passwords may
+     * contain arbitrary bytes; callers own and must clear their own arrays.
+     */
+    public static boolean removeArchiveCommits(Path archive, List<String> commits, Path output,
+            byte[] password, Map<String, byte[]> passwords) throws ZarException {
+        Objects.requireNonNull(archive, "archive");
+        var ids = List.copyOf(commits);
+        var passwordEntries = Map.copyOf(passwords);
+        byte[][] commitBytes = new byte[ids.size()][];
+        for (int i = 0; i < ids.size(); i++) commitBytes[i] = cString(ids.get(i), "commit");
+        byte[][] passwordCommits = new byte[passwordEntries.size()][];
+        byte[][] passwordBytes = new byte[passwordEntries.size()][];
+        int index = 0;
+        for (var entry : passwordEntries.entrySet()) {
+            passwordCommits[index] = cString(entry.getKey(), "password commit");
+            passwordBytes[index++] = Objects.requireNonNull(entry.getValue(), "password");
+        }
+        int[] validated = new int[1];
+        String error = removeCommitsNative(cString(archive.toString(), "archive"), commitBytes,
+                output == null ? null : cString(output.toString(), "output"),
+                password, passwordCommits, passwordBytes, validated);
+        if (error != null) throw new ZarException(error);
+        return validated[0] != 0;
     }
 
     public static String encryptArchiveCommits(String requestJson) throws ZarException {

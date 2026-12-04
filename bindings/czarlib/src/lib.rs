@@ -921,6 +921,131 @@ pub unsafe extern "C" fn czarlib_execute_json(
     }
 }
 
+#[repr(C)]
+pub struct CBytes {
+    data: *const u8,
+    length: usize,
+}
+
+#[repr(C)]
+pub struct CCommitPassword {
+    commit: *const c_char,
+    password: CBytes,
+}
+
+unsafe fn bytes_from_c(value: &CBytes) -> Result<Vec<u8>, String> {
+    if value.data.is_null() || value.length > isize::MAX as usize {
+        return Err("invalid password buffer".into());
+    }
+    Ok(unsafe { std::slice::from_raw_parts(value.data, value.length) }.to_vec())
+}
+
+unsafe fn text_from_c<'a>(value: *const c_char, name: &str) -> Result<&'a str, String> {
+    if value.is_null() {
+        return Err(format!("{name} must not be null"));
+    }
+    unsafe { CStr::from_ptr(value) }
+        .to_str()
+        .map_err(|_| format!("{name} is not valid UTF-8"))
+}
+
+/// Remove selected archive commits using binary passwords.
+///
+/// # Safety
+/// Pointers must be valid and aligned for the documented reads and writes,
+/// including C strings and array contents. Output slots must not alias each
+/// other or any input and must remain valid until the call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn czarlib_remove_archive_commits(
+    archive: *const c_char,
+    commits: *const *const c_char,
+    commit_count: usize,
+    output: *const c_char,
+    default_password: *const CBytes,
+    passwords: *const CCommitPassword,
+    password_count: usize,
+    replay_validated: *mut i32,
+    error_message: *mut *mut c_char,
+) -> i32 {
+    if replay_validated.is_null()
+        || !replay_validated.is_aligned()
+        || error_message.is_null()
+        || !error_message.is_aligned()
+    {
+        return 2;
+    }
+    unsafe {
+        *replay_validated = 0;
+        *error_message = std::ptr::null_mut();
+    }
+    if archive.is_null()
+        || commit_count > isize::MAX as usize / std::mem::size_of::<*const c_char>()
+        || (commit_count != 0 && (commits.is_null() || !commits.is_aligned()))
+        || password_count > isize::MAX as usize / std::mem::size_of::<CCommitPassword>()
+        || (password_count != 0 && (passwords.is_null() || !passwords.is_aligned()))
+        || (!default_password.is_null() && !default_password.is_aligned())
+    {
+        return 2;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<bool, String> {
+        let archive = unsafe { text_from_c(archive, "archive") }?;
+        let output = if output.is_null() {
+            None
+        } else {
+            Some(unsafe { text_from_c(output, "output") }?)
+        };
+        let commits = if commit_count == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(commits, commit_count) }
+        };
+        let commits = commits
+            .iter()
+            .map(|&commit| unsafe { text_from_c(commit, "commit ID") }.map(str::to_owned))
+            .collect::<Result<Vec<_>, _>>()?;
+        let default = if default_password.is_null() {
+            None
+        } else {
+            Some(unsafe { bytes_from_c(&*default_password) }?)
+        };
+        let mut set = operations::PasswordSet::new(default);
+        let entries = if password_count == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(passwords, password_count) }
+        };
+        let mut seen = std::collections::HashSet::new();
+        for entry in entries {
+            let commit = unsafe { text_from_c(entry.commit, "password commit ID") }?;
+            let id = operations::parse_commit_id(commit).map_err(|e| e.to_string())?;
+            if !seen.insert(id) {
+                return Err(format!("duplicate password for commit {commit}"));
+            }
+            set.insert_for_commit(id, unsafe { bytes_from_c(&entry.password) }?);
+        }
+        operations::remove_archive_commits_with_passwords(archive, &commits, output, &set)
+            .map(|result| result.replay_validated)
+            .map_err(|error| error.to_string())
+    }));
+    match result {
+        Ok(Ok(validated)) => {
+            unsafe { *replay_validated = i32::from(validated) };
+            0
+        }
+        Ok(Err(message)) => {
+            if write_string(error_message, message.replace('\0', "\\0")).is_ok() {
+                1
+            } else {
+                2
+            }
+        }
+        Err(_) => {
+            let _ = write_string(error_message, "internal Rust panic".to_owned());
+            3
+        }
+    }
+}
+
 /// Release a string returned by [`czarlib_execute_json`].
 ///
 /// # Safety
@@ -940,6 +1065,101 @@ mod tests {
     use super::execute_json;
     use serde_json::{Value, json};
     use std::io::Write;
+
+    #[test]
+    fn typed_commit_removal_accepts_binary_passwords_and_checks_duplicates() {
+        use super::{CBytes, CCommitPassword, czarlib_remove_archive_commits, czarlib_string_free};
+        use std::ffi::CString;
+        use zarlib::operations::{CommitRangeOptions, PasswordSet, encrypt_archive_commits};
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        let archive = directory.path().join("source.zar");
+        let output = directory.path().join("output.zar");
+        std::fs::write(&first, b"first").unwrap();
+        std::fs::write(&second, b"second").unwrap();
+        execute_json(
+            "create_archive",
+            &json!({"archive": archive, "paths": [first]}).to_string(),
+        )
+        .unwrap();
+        execute_json(
+            "add_archive",
+            &json!({"archive": archive, "paths": [second]}).to_string(),
+        )
+        .unwrap();
+        let secret = [0, 0xff, 42];
+        encrypt_archive_commits(
+            archive.to_str().unwrap(),
+            CommitRangeOptions {
+                from_id: "00000002",
+                to_id: "00000002",
+                output: None,
+                passwords: &PasswordSet::default(),
+                strict: true,
+            },
+            &secret,
+            zarlib::ContentAead::Aes256Gcm,
+            zarlib::EncryptionScope::HeaderAndData,
+        )
+        .unwrap();
+        let archive = CString::new(archive.to_str().unwrap()).unwrap();
+        let output = CString::new(output.to_str().unwrap()).unwrap();
+        let first_id = CString::new("00000001").unwrap();
+        let second_id = CString::new("00000002").unwrap();
+        let selected = [first_id.as_ptr()];
+        let mut validated = -1;
+        let mut error = std::ptr::null_mut();
+        let call = |entries: &[CCommitPassword],
+                    validated: &mut i32,
+                    error: &mut *mut std::ffi::c_char| unsafe {
+            czarlib_remove_archive_commits(
+                archive.as_ptr(),
+                selected.as_ptr(),
+                selected.len(),
+                output.as_ptr(),
+                std::ptr::null(),
+                entries.as_ptr(),
+                entries.len(),
+                validated,
+                error,
+            )
+        };
+        assert_eq!(call(&[], &mut validated, &mut error), 1);
+        assert_eq!(validated, 0);
+        assert!(!error.is_null());
+        unsafe { czarlib_string_free(error) };
+        let entries = [CCommitPassword {
+            commit: second_id.as_ptr(),
+            password: CBytes {
+                data: secret.as_ptr(),
+                length: secret.len(),
+            },
+        }];
+        assert_eq!(call(&entries, &mut validated, &mut error), 0);
+        assert_eq!(validated, 1);
+        assert!(error.is_null());
+        let duplicate = [
+            CCommitPassword {
+                commit: second_id.as_ptr(),
+                password: CBytes {
+                    data: secret.as_ptr(),
+                    length: secret.len(),
+                },
+            },
+            CCommitPassword {
+                commit: second_id.as_ptr(),
+                password: CBytes {
+                    data: secret.as_ptr(),
+                    length: secret.len(),
+                },
+            },
+        ];
+        assert_eq!(call(&duplicate, &mut validated, &mut error), 1);
+        assert_eq!(validated, 0);
+        assert!(!error.is_null());
+        unsafe { czarlib_string_free(error) };
+    }
 
     #[test]
     fn commit_details_json_create_update_and_remove() {

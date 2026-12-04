@@ -8,6 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
@@ -179,6 +182,38 @@ final class ZarLibraryTest {
             assertFalse(ZarLibrary.infoArchive(
                     "{\"archive\":" + quote(transformOutput.toString()) + "}")
                     .contains("\"header_encrypted\":true"));
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    @Test
+    void removesSelectedCommitsWithPasswords() throws Exception {
+        Path directory = testDirectory();
+        try {
+            Path first = directory.resolve("first");
+            Path second = directory.resolve("second");
+            Path archive = directory.resolve("archive.zar");
+            Path output = directory.resolve("output.zar");
+            Files.writeString(first, "first");
+            Files.writeString(second, "second");
+            ZarLibrary.createArchive("{\"archive\":" + quote(archive.toString())
+                    + ",\"paths\":[" + quote(first.toString()) + "]}");
+            ZarLibrary.addArchive("{\"archive\":" + quote(archive.toString())
+                    + ",\"paths\":[" + quote(second.toString()) + "]}");
+            ZarLibrary.encryptArchiveCommits("{\"archive\":" + quote(archive.toString())
+                    + ",\"from_id\":\"00000002\",\"to_id\":\"00000002\","
+                    + "\"new_password\":\"secret\",\"encryption_scope\":\"header-and-data\"}");
+            assertThrows(ZarException.class, () -> ZarLibrary.removeArchiveCommits(
+                    archive, List.of("00000001"), output, null, Map.of()));
+            assertTrue(ZarLibrary.removeArchiveCommits(archive, List.of("00000001"), output, null,
+                    Map.of("00000002", "secret".getBytes(StandardCharsets.UTF_8))));
+            assertTrue(ZarLibrary.checkArchive("{\"archive\":" + quote(archive.toString())
+                    + ",\"password\":\"secret\"}").contains("\"commits\":2"));
+            assertTrue(ZarLibrary.checkArchive("{\"archive\":" + quote(output.toString())
+                    + ",\"password\":\"secret\"}").contains("\"commits\":1"));
+            assertThrows(ZarException.class, () -> ZarLibrary.removeArchiveCommits(
+                    archive, List.of("00000001"), null, new byte[] {0, (byte) 255}, Map.of()));
         } finally {
             deleteTree(directory);
         }

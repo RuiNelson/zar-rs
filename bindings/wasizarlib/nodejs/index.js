@@ -87,12 +87,24 @@ export async function createWasizarlib({ preopens = {} } = {}) {
     },
     removeArchiveCommits(archive, commits, { output, password, passwords } = {}) {
       if (handles) throw new Error("component operations cannot be reentered");
-      const result = JSON.parse(operations.execute("remove_archive_commits",
-        JSON.stringify({ archive, commits, output, password, passwords })));
-      if (typeof result?.replay_validated !== "boolean") {
-        throw new Error("invalid remove_archive_commits response");
+      const bytes = (value) => {
+        if (typeof value === "string") return new TextEncoder().encode(value);
+        if (value instanceof Uint8Array) return value;
+        throw new TypeError("password must be a string or Uint8Array");
+      };
+      if (passwords !== undefined && (passwords === null || typeof passwords !== "object"
+          || Array.isArray(passwords) || passwords instanceof Uint8Array)) {
+        throw new TypeError("passwords must be an object keyed by commit ID");
       }
-      return result.replay_validated;
+      if (passwords !== undefined && Object.hasOwn(passwords, "default")) {
+        if (password != null) throw new Error("specify the default password only once");
+        password = bytes(passwords.default);
+      }
+      return operations.removeArchiveCommits(
+        archive, commits, output ?? undefined, password == null ? undefined : bytes(password),
+        Object.entries(passwords ?? {}).filter(([commit]) => commit !== "default")
+          .map(([commit, value]) => ({ commit, password: bytes(value) })),
+      );
     },
     createFromStreams(archive, inputs, {
       encoding_options: encoding = {},

@@ -57,6 +57,10 @@ The latter command overwrites the same output path. The release archive
 contains both `wasizarlib.wasm` (JSON-only) and
 `wasizarlib-streaming.wasm`.
 
+The streaming component additionally exports typed `remove-archive-commits`,
+accepting arbitrary password bytes and returning whether retained history was
+replay-validated. The legacy component keeps its JSON-only interface.
+
 ## Node.js
 
 Node.js does not run this Preview 2 component through its built-in

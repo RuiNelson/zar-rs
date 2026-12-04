@@ -1,5 +1,10 @@
 # jzarlib-jni
 
+`ZarLibrary.removeArchiveCommits(archive, commits, output, password, passwords)`
+removes selected commit IDs and returns whether retained history was replayed.
+`output` and the default password may be null; passwords are byte arrays and
+may contain arbitrary bytes. Callers must clear their own password arrays.
+
 `jzarlib-jni` is the Java Native Interface binding to the `czarlib` C ABI. It
 provides the archive operations and JSON contract as the C wrapper: create,
 add, remove, custom metadata, join, undo, encrypt/decrypt commit ranges, check,
