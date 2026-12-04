@@ -15,4 +15,4 @@ czarlib = { path = "../czarlib", default-features = false }
 zarlib = { path = "../zarlib", default-features = false }
 
 [target.'cfg(target_os = "wasi")'.dependencies]
-wit-bindgen = "0.63"
+wit-bindgen = "0.64"
