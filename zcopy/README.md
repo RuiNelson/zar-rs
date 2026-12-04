@@ -44,7 +44,7 @@ The server creates its destination folder if needed and continues listening
 until stopped. The example creates `/data/backup/projects/...`; the client
 prints transfer statistics and exits. Run the client again to copy missing or
 newer files. Both sides must either use the same password or both omit it.
-Without a password, the connection is neither encrypted nor authenticated.
+Without a password or TLS, the connection is neither encrypted nor authenticated.
 
 To select a non-default port, use `--port` on both sides, or specify the port
 in the client's address:
@@ -57,6 +57,33 @@ zcopy -c server.example.com:9000 ~/projects
 IPv6 addresses are supported; use brackets when specifying a port, for example
 `-c '[2001:db8::10]:9000'`. `--bind` defaults to `0.0.0.0` and the port
 defaults to `7878`.
+
+## TLS and named users
+
+The server can require a username and password over TLS. Generate a user record
+using the zarlib helper, with a password file containing 1 to 256 raw bytes
+(including any newline):
+
+```sh
+cargo run --release -p zarlib --example streaming_user -- alice password-file > users.txt
+zcopy --server /data/backup --tls-cert server.pem --tls-key server-key.pem --users users.txt
+zcopy --client server.example.com ~/projects --tls-ca ca.pem \
+  --tls-server-name server.example.com --username alice --password-file password-file
+```
+
+The server certificate must match the client's expected DNS name or IP. Protect
+the private key, user database and password file. Repeat the helper to add
+users; each database line has the form `username:argon2id-phc-hash`. TLS and
+plaintext peers cannot interoperate. Omit `--users` and the client credentials
+to use TLS without named-user authentication.
+
+The existing shared `--password` is independent of the named-user password. It
+still encrypts transfer frames and the resulting archives when configured. TLS
+protects the entire connection but does not encrypt saved archives by itself.
+The server limits each known user to five login attempts per 60-second fixed
+window, including successful attempts; unknown names share a bucket. Limits
+are process-local, reset on restart, and can be exhausted by someone who knows
+a username. There are no per-user permissions.
 
 ## Copy and update files
 
@@ -190,6 +217,10 @@ Run `zcopy --help` for the CLI's current usage.
 | `--pack` | Save the complete source as a `.zar` file on the server. |
 | `--unpack` | Extract batches on the server; the default. |
 | `-p, --password <PASSWORD>` | Shared password; alternatively set `ZCOPY_PASSWORD`. |
+| `--tls-cert <FILE>`, `--tls-key <FILE>` | Server PEM certificate chain and private key. |
+| `--tls-ca <FILE>`, `--tls-server-name <NAME>` | Client PEM trust store and expected server name or IP. |
+| `--users <FILE>` | Server user database; requires TLS. |
+| `--username <NAME>`, `--password-file <FILE>` | Client credentials; require TLS. |
 | `--aead <AEAD>` | Archive encryption: `aes-256-gcm` or `chacha20-poly1305`. Client defaults to the server setting; server defaults to AES-256-GCM. |
 | `-l, --level <LEVEL>` | zstd compression level. Client defaults to the server setting; server defaults to `3`. |
 | `--allow <HOSTS>` | Server allow list of comma-separated IP addresses or machine names. |
@@ -209,7 +240,8 @@ Run `zcopy --help` for the CLI's current usage.
 By default, zcopy reads `zcopy.json` from its current working directory if it
 exists. `--config FILE` selects a file explicitly and fails if it cannot be
 read. Unknown keys are errors. The supported settings are `password`, `aead`,
-`level`, `allow`, `port`, `bind`, `batch_mib` and `metadata`:
+`level`, `allow`, `port`, `bind`, `batch_mib`, `metadata`, `tls_cert`, `tls_key`,
+`tls_ca`, `tls_server_name`, `users`, `username` and `password_file`:
 
 ```json
 {
@@ -234,8 +266,10 @@ logs, depending on the system.
 - With a password, zcopy derives a key using Argon2id and authenticates and
   encrypts protocol frames with AES-256-GCM. Archive contents are separately
   encrypted using the selected AEAD. The server and client must share the
-  password. Without one, neither the control messages nor archives are
-  protected; use a trusted network and an allow list at minimum.
+  password. Without it, saved archives are not encrypted; without either that
+  password or TLS, neither control messages nor archives are protected in
+  transit. TLS authenticates the server and optionally authenticates named
+  users, but provides no per-user authorization.
 - An allow list compares the peer IP address with each literal IP or resolved
   hostname. It is not authentication and depends on the network and DNS.
   Use firewall rules or a private network as an additional boundary.

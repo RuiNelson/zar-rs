@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use zarlib::auth::{AttemptLimiter, Users};
 use zarlib::operations::{
     CollisionPolicy, ExistingPolicy, ExtractionOptions, FilterSet, PasswordSet,
     extract_archive_with_passwords_progress_and_filters,
@@ -38,6 +40,9 @@ pub struct Server {
     cache: Arc<Mutex<Tree>>,
     listener: TcpListener,
     active: AtomicUsize,
+    tls: Option<zarlib::tls::ServerConfig>,
+    users: Option<Users>,
+    limiter: AttemptLimiter,
 }
 
 /// Counts an authenticated connection for as long as it lives.
@@ -52,6 +57,23 @@ impl Drop for ActiveClient<'_> {
 impl Server {
     /// Creates the folder if needed, scans it, and starts listening.
     pub fn bind(root: &Path, settings: Settings) -> Res<Self> {
+        let tls = match (&settings.tls_cert, &settings.tls_key) {
+            (Some(cert), Some(key)) => {
+                Some(zarlib::tls::server_config(cert, key).map_err(|error| error.to_string())?)
+            }
+            (None, None) => None,
+            _ => return Err("TLS certificate and key must be provided together".into()),
+        };
+        if settings.users.is_some() && tls.is_none() {
+            return Err("user authentication requires TLS".into());
+        }
+        let users = settings
+            .users
+            .as_ref()
+            .map(|path| -> Res<Users> {
+                Ok(Users::from_reader(File::open(path)?).map_err(|error| error.to_string())?)
+            })
+            .transpose()?;
         fs::create_dir_all(root)?;
         let root = root.canonicalize()?;
         let temp = root.join(TEMP_DIR);
@@ -71,6 +93,9 @@ impl Server {
             cache: Arc::new(Mutex::new(tree)),
             listener,
             active: AtomicUsize::new(0),
+            tls,
+            users,
+            limiter: AttemptLimiter::default(),
         })
     }
 
@@ -127,11 +152,28 @@ impl Server {
         })
     }
 
-    fn handle(&self, mut stream: TcpStream) -> Res<()> {
+    fn handle(&self, stream: TcpStream) -> Res<()> {
         let peer = stream.peer_addr()?;
         if !self.allowed(peer.ip()) {
             return Err("rejected: address not in allow list".into());
         }
+        let mut stream = match &self.tls {
+            Some(config) => {
+                stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+                stream.set_write_timeout(Some(Duration::from_secs(60)))?;
+                let mut connection = zarlib::tls::server(stream, config.clone())
+                    .map_err(|error| error.to_string())?;
+                connection.write_all(&[u8::from(self.users.is_some())])?;
+                connection.flush()?;
+                if let Some(users) = &self.users {
+                    zarlib::auth::authenticate_server(&mut connection, users, &self.limiter)
+                        .map_err(|error| error.to_string())?;
+                }
+                connection.set_read_timeout(Some(Duration::from_millis(5)))?;
+                Duplex::tls(connection)
+            }
+            None => Duplex::Plain(stream),
+        };
         let password = self.settings.password.as_deref().map(str::as_bytes);
         let mut salt = [0; 16];
         getrandom::fill(&mut salt).map_err(|error| error.to_string())?;
@@ -203,7 +245,9 @@ impl Server {
         let _ = jobs.send(Job::Done);
         drop(jobs);
         let (files, bytes) = worker.join().unwrap_or((0, 0));
-        let _ = stream.shutdown(Shutdown::Both);
+        if let Duplex::Plain(socket) = &stream {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
         match &result {
             Ok(()) => {
                 let seconds = started.elapsed().as_secs_f64().max(0.001);
@@ -220,7 +264,7 @@ impl Server {
 
     fn receive(
         &self,
-        reader: &mut FrameReader<TcpStream>,
+        reader: &mut FrameReader<Duplex>,
         jobs: &std::sync::mpsc::SyncSender<Job>,
         id: u64,
         pack: bool,
@@ -267,7 +311,7 @@ fn extractor(
     cache: &Mutex<Tree>,
     password: Option<Vec<u8>>,
     queue: std::sync::mpsc::Receiver<Job>,
-    mut writer: FrameWriter<TcpStream>,
+    mut writer: FrameWriter<Duplex>,
     (peer, source): &(String, String),
     packed_output: Option<PathBuf>,
 ) -> (u64, u64) {

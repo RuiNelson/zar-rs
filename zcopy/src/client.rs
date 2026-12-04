@@ -1,12 +1,12 @@
 //! Sending side: compares trees and pushes missing or newer files.
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, IsTerminal, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::sync_channel;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use zarlib::EncryptionScope;
@@ -89,6 +89,14 @@ pub fn run(
     ui: &Ui,
 ) -> Res<Stats> {
     let _cwd = CWD_LOCK.lock().unwrap();
+    let mut resolved_settings = settings.clone();
+    if let Some(path) = &settings.tls_ca {
+        resolved_settings.tls_ca = Some(path.canonicalize()?);
+    }
+    if let Some(path) = &settings.password_file {
+        resolved_settings.password_file = Some(path.canonicalize()?);
+    }
+    let settings = &resolved_settings;
     let origin = std::env::current_dir()?;
     let source = source
         .canonicalize()
@@ -142,9 +150,46 @@ fn transfer(
         (false, true) => format!("[{host}]:{}", settings.port()),
         (false, false) => format!("{host}:{}", settings.port()),
     };
-    let mut stream = TcpStream::connect(&address)
+    let tls = match (&settings.tls_ca, &settings.tls_server_name) {
+        (Some(ca), Some(name)) => Some((
+            zarlib::tls::client_config(ca).map_err(|error| error.to_string())?,
+            name,
+        )),
+        (None, None) => None,
+        _ => return Err("TLS CA and server name must be provided together".into()),
+    };
+    let credentials = match (&settings.username, &settings.password_file) {
+        (Some(username), Some(path)) if tls.is_some() => {
+            Some((username, zarlib::auth::read_password(path)?))
+        }
+        (None, None) => None,
+        _ => return Err("user authentication requires username, password file and TLS".into()),
+    };
+    let socket = TcpStream::connect(&address)
         .map_err(|error| format!("cannot connect to {address}: {error}"))?;
-    stream.set_nodelay(true)?;
+    socket.set_nodelay(true)?;
+    let mut stream = match tls {
+        Some((config, name)) => {
+            socket.set_read_timeout(Some(Duration::from_secs(60)))?;
+            socket.set_write_timeout(Some(Duration::from_secs(60)))?;
+            let mut connection =
+                zarlib::tls::client(socket, config, name).map_err(|error| error.to_string())?;
+            let mut required = [0];
+            connection.read_exact(&mut required)?;
+            match (required[0], credentials) {
+                (1, Some((username, password))) => {
+                    zarlib::auth::authenticate_client(&mut connection, username, &password)?
+                }
+                (0, None) => {}
+                (1, None) => return Err("server requires user authentication".into()),
+                (0, Some(_)) => return Err("server does not use user authentication".into()),
+                _ => return Err("invalid authentication mode".into()),
+            }
+            connection.set_read_timeout(Some(Duration::from_millis(5)))?;
+            Duplex::tls(connection)
+        }
+        None => Duplex::Plain(socket),
+    };
 
     let password = settings.password.as_deref().map(str::as_bytes);
     let (server_wants_password, salt) = read_hello(&mut stream)?;

@@ -8,6 +8,8 @@
 //! already encrypted by `zarlib` when a password is configured.
 
 use std::io::{self, Read, Write};
+use std::net::TcpStream;
+use std::sync::{Arc, Condvar, Mutex};
 
 use serde::{Deserialize, Serialize};
 use zarlib::{ContentAead, decrypt_content, derive_password_key, encrypt_content};
@@ -21,6 +23,126 @@ const MAX_UNCOMPRESSED: u64 = 8 << 30;
 const AAD: &[u8] = b"zcopy-frame-v1";
 pub const DIR_CLIENT_TO_SERVER: u8 = 0;
 pub const DIR_SERVER_TO_CLIENT: u8 = 1;
+
+pub enum Duplex {
+    Plain(TcpStream),
+    Tls(Arc<SharedTls>),
+}
+
+pub struct SharedTls {
+    connection: Mutex<zarlib::tls::Connection>,
+    writers: Mutex<usize>,
+    writers_done: Condvar,
+}
+
+struct WritePriority(Arc<SharedTls>);
+
+impl Drop for WritePriority {
+    fn drop(&mut self) {
+        if let Ok(mut writers) = self.0.writers.lock() {
+            *writers -= 1;
+            self.0.writers_done.notify_all();
+        }
+    }
+}
+
+impl Duplex {
+    pub fn tls(connection: zarlib::tls::Connection) -> Self {
+        Self::Tls(Arc::new(SharedTls {
+            connection: Mutex::new(connection),
+            writers: Mutex::new(0),
+            writers_done: Condvar::new(),
+        }))
+    }
+
+    fn write_priority(&self) -> io::Result<Option<WritePriority>> {
+        match self {
+            Self::Plain(_) => Ok(None),
+            Self::Tls(shared) => {
+                *shared
+                    .writers
+                    .lock()
+                    .map_err(|_| io::Error::other("TLS writer lock poisoned"))? += 1;
+                Ok(Some(WritePriority(Arc::clone(shared))))
+            }
+        }
+    }
+
+    pub fn try_clone(&self) -> io::Result<Self> {
+        match self {
+            Self::Plain(socket) => Ok(Self::Plain(socket.try_clone()?)),
+            Self::Tls(connection) => Ok(Self::Tls(Arc::clone(connection))),
+        }
+    }
+}
+
+impl Read for Duplex {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.read(buffer),
+            Self::Tls(shared) => loop {
+                let writers = shared
+                    .writers
+                    .lock()
+                    .map_err(|_| io::Error::other("TLS writer lock poisoned"))?;
+                drop(
+                    shared
+                        .writers_done
+                        .wait_while(writers, |writers| *writers != 0)
+                        .map_err(|_| io::Error::other("TLS writer lock poisoned"))?,
+                );
+                let result = shared
+                    .connection
+                    .lock()
+                    .map_err(|_| io::Error::other("TLS connection lock poisoned"))?
+                    .read(buffer);
+                match result {
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    result => return result,
+                }
+            },
+        }
+    }
+}
+
+impl Write for Duplex {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.write(buffer),
+            Self::Tls(shared) => {
+                let shared = Arc::clone(shared);
+                let _priority = self.write_priority()?;
+                shared
+                    .connection
+                    .lock()
+                    .map_err(|_| io::Error::other("TLS connection lock poisoned"))?
+                    .write(buffer)
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(socket) => socket.flush(),
+            Self::Tls(shared) => {
+                let shared = Arc::clone(shared);
+                let _priority = self.write_priority()?;
+                shared
+                    .connection
+                    .lock()
+                    .map_err(|_| io::Error::other("TLS connection lock poisoned"))?
+                    .flush()
+            }
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -122,7 +244,9 @@ impl<W: Write> FrameWriter<W> {
         let json = serde_json::to_vec(value)?;
         self.send(&zstd::encode_all(&json[..], level)?)
     }
+}
 
+impl FrameWriter<Duplex> {
     /// Streams `length` bytes, reporting each chunk written to the socket.
     pub fn send_raw(
         &mut self,
@@ -130,6 +254,7 @@ impl<W: Write> FrameWriter<W> {
         length: u64,
         on_chunk: &mut dyn FnMut(u64),
     ) -> Res<()> {
+        let _priority = self.inner.write_priority()?;
         let mut buffer = vec![0; 256 * 1024];
         let mut remaining = length;
         while remaining > 0 {

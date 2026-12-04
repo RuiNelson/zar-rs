@@ -1,6 +1,6 @@
 //! Settings from `zcopy.json` and command-line arguments (CLI wins).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -10,6 +10,13 @@ use crate::net::{DEFAULT_PORT, Res};
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub password: Option<String>,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub tls_ca: Option<PathBuf>,
+    pub tls_server_name: Option<String>,
+    pub users: Option<PathBuf>,
+    pub username: Option<String>,
+    pub password_file: Option<PathBuf>,
     /// `aes-256-gcm` or `chacha20-poly1305`.
     pub aead: Option<String>,
     pub level: Option<i32>,
@@ -39,6 +46,13 @@ impl Settings {
     pub fn or(self, other: Settings) -> Settings {
         Settings {
             password: self.password.or(other.password),
+            tls_cert: self.tls_cert.or(other.tls_cert),
+            tls_key: self.tls_key.or(other.tls_key),
+            tls_ca: self.tls_ca.or(other.tls_ca),
+            tls_server_name: self.tls_server_name.or(other.tls_server_name),
+            users: self.users.or(other.users),
+            username: self.username.or(other.username),
+            password_file: self.password_file.or(other.password_file),
             aead: self.aead.or(other.aead),
             level: self.level.or(other.level),
             allow: self.allow.or(other.allow),

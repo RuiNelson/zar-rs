@@ -48,6 +48,34 @@ struct Args {
     #[arg(short = 'p', long)]
     password: Option<String>,
 
+    /// Server TLS certificate chain in PEM format
+    #[arg(long, value_name = "FILE")]
+    tls_cert: Option<PathBuf>,
+
+    /// Server TLS private key in PEM format
+    #[arg(long, value_name = "FILE")]
+    tls_key: Option<PathBuf>,
+
+    /// Client trust store in PEM format
+    #[arg(long, value_name = "FILE")]
+    tls_ca: Option<PathBuf>,
+
+    /// Expected server certificate DNS name or IP address
+    #[arg(long)]
+    tls_server_name: Option<String>,
+
+    /// Server user database containing username:Argon2id records
+    #[arg(long, value_name = "FILE")]
+    users: Option<PathBuf>,
+
+    /// Client authentication username
+    #[arg(long)]
+    username: Option<String>,
+
+    /// File containing the client authentication password
+    #[arg(long, value_name = "FILE")]
+    password_file: Option<PathBuf>,
+
     /// Content encryption: aes-256-gcm or chacha20-poly1305
     #[arg(long)]
     aead: Option<String>,
@@ -103,6 +131,13 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         password: args
             .password
             .or_else(|| std::env::var("ZCOPY_PASSWORD").ok()),
+        tls_cert: args.tls_cert,
+        tls_key: args.tls_key,
+        tls_ca: args.tls_ca,
+        tls_server_name: args.tls_server_name,
+        users: args.users,
+        username: args.username,
+        password_file: args.password_file,
         aead: args.aead,
         level: args.level,
         allow: args.allow,
@@ -115,7 +150,7 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     match (args.server, args.client) {
         (Some(folder), None) => {
-            if settings.password.is_none() && settings.allow.is_none() {
+            if settings.password.is_none() && settings.allow.is_none() && settings.users.is_none() {
                 eprintln!("zcopy: warning: no password and no allow list; anyone can write here");
             }
             let server = server::Server::bind(&folder, settings)?;
@@ -232,6 +267,144 @@ mod tests {
             password: password.map(str::to_owned),
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn authenticated_tls_transfers_and_limits_users() {
+        let _cwd_test = CWD_TEST_LOCK.lock().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let source = base.path().join("source");
+        let destination = base.path().join("destination");
+        fs::create_dir_all(&source).unwrap();
+        let mut first = vec![0_u8; 1 << 20];
+        let mut second = vec![0_u8; 1 << 20];
+        getrandom::fill(&mut first).unwrap();
+        getrandom::fill(&mut second).unwrap();
+        fs::write(source.join("first"), &first).unwrap();
+        fs::write(source.join("second"), &second).unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let cert_path = base.path().join("cert.pem");
+        let key_path = base.path().join("key.pem");
+        let users_path = base.path().join("users.txt");
+        let password_path = base.path().join("password");
+        fs::write(&cert_path, cert.cert.pem()).unwrap();
+        fs::write(&key_path, cert.signing_key.serialize_pem()).unwrap();
+        let hash = zarlib::auth::hash_password(b"correct").unwrap();
+        fs::write(&users_path, format!("alice:{hash}\nbob:{hash}\n")).unwrap();
+        fs::write(&password_path, b"wrong").unwrap();
+        let server = Server::bind(
+            &destination,
+            Settings {
+                tls_cert: Some(cert_path.clone()),
+                tls_key: Some(key_path.clone()),
+                users: Some(users_path),
+                port: Some(0),
+                bind: Some("127.0.0.1".into()),
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        let address = server.local_addr().to_string();
+        std::thread::spawn(move || {
+            let _ = server.serve();
+        });
+        let mut settings = Settings {
+            tls_ca: Some(cert_path.clone()),
+            tls_server_name: Some("localhost".into()),
+            username: Some("alice".into()),
+            password_file: Some(password_path.clone()),
+            batch_mib: Some(1),
+            ..Settings::default()
+        };
+        let mut bad_name = settings.clone();
+        bad_name.tls_server_name = Some("wrong.example".into());
+        assert!(run_client(&address, &source, &bad_name, &|_| true).is_err());
+        let mut no_user = settings.clone();
+        no_user.username = None;
+        no_user.password_file = None;
+        assert!(run_client(&address, &source, &no_user, &|_| true).is_err());
+        let mut no_tls = settings.clone();
+        no_tls.tls_ca = None;
+        no_tls.tls_server_name = None;
+        assert!(run_client(&address, &source, &no_tls, &|_| true).is_err());
+        settings.username = Some("unknown".into());
+        assert!(run_client(&address, &source, &settings, &|_| true).is_err());
+        settings.username = Some("alice".into());
+        for _ in 0..5 {
+            assert!(run_client(&address, &source, &settings, &|_| true).is_err());
+        }
+        fs::write(&password_path, b"correct").unwrap();
+        assert!(run_client(&address, &source, &settings, &|_| true).is_err());
+        settings.username = Some("bob".into());
+        let stats = run_client(&address, &source, &settings, &|_| true).unwrap();
+        assert_eq!(stats.files, 2);
+        assert_eq!(
+            fs::read(destination.join("source").join("first")).unwrap(),
+            first
+        );
+        assert_eq!(
+            fs::read(destination.join("source").join("second")).unwrap(),
+            second
+        );
+
+        let destination = base.path().join("tls-only");
+        let server = Server::bind(
+            &destination,
+            Settings {
+                tls_cert: Some(cert_path),
+                tls_key: Some(key_path),
+                password: Some("shared secret".into()),
+                port: Some(0),
+                bind: Some("127.0.0.1".into()),
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        let address = server.local_addr().to_string();
+        std::thread::spawn(move || {
+            let _ = server.serve();
+        });
+        assert!(run_client(&address, &source, &settings, &|_| true).is_err());
+        settings.username = None;
+        settings.password_file = None;
+        settings.password = Some("shared secret".into());
+        assert_eq!(
+            run_client(&address, &source, &settings, &|_| true)
+                .unwrap()
+                .files,
+            2
+        );
+        assert_eq!(
+            fs::read(destination.join("source").join("first")).unwrap(),
+            first
+        );
+    }
+
+    #[test]
+    fn server_rejects_incomplete_tls_authentication_settings() {
+        let base = tempfile::tempdir().unwrap();
+        let users = base.path().join("users.txt");
+        fs::write(&users, b"ignored").unwrap();
+        assert!(
+            Server::bind(
+                base.path(),
+                Settings {
+                    users: Some(users),
+                    ..Settings::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            Server::bind(
+                base.path(),
+                Settings {
+                    tls_cert: Some(base.path().join("cert.pem")),
+                    ..Settings::default()
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
