@@ -1,38 +1,81 @@
 import CZarLib
 
-/// Origin of a ``ZARSeekable/seek(offset:from:)`` request.
+/// The origin of a ``ZARSeekable/seek(offset:from:)`` request.
 public enum SeekOrigin: Int32, Sendable, Hashable {
+    /// Offsets count from the beginning of the stream.
     case start = 0
+    /// Offsets count from the current position and may be negative.
     case current = 1
+    /// Offsets count from the end of the stream and are usually negative.
     case end = 2
 }
 
 /// A byte source used by the streaming operations.
+///
+/// Conform a class to `ZARReadable` to feed data to
+/// ``ZARArchive/create(writingTo:inputs:encoding:encryption:)``, or to let
+/// ``ZARArchive/extractFile(_:from:to:passwords:at:)``
+/// read an archive that does not live on disk. CoreZAR provides two ready-made
+/// implementations: ``ZARMemoryStream`` and ``ZARFileStream``.
+///
+/// The protocol is class-bound because a stream carries state, and CoreZAR
+/// keeps a reference to it for the duration of one call. Methods are called
+/// synchronously, on the thread that runs the operation.
 public protocol ZARReadable: AnyObject {
     /// Reads up to `buffer.count` bytes into `buffer` and returns the number
     /// read. Short reads are allowed; `0` means end of stream.
+    ///
+    /// - Parameter buffer: The memory to fill. It is valid only during this call.
+    /// - Returns: The number of bytes stored in `buffer`, from `0` to `buffer.count`.
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int
 }
 
 /// A byte sink used by the streaming operations.
+///
+/// Conform a class to `ZARWritable` to receive an archive from
+/// ``ZARArchive/create(writingTo:inputs:encoding:encryption:)`` or the content
+/// of a file from ``ZARArchive/extractFile(_:to:passwords:at:)``. A writable
+/// that is also ``ZARSeekable`` can hold the archive itself.
 public protocol ZARWritable: AnyObject {
     /// Writes up to `buffer.count` bytes and returns the number written.
     /// Short writes are allowed, but writing zero bytes fails the operation.
+    ///
+    /// - Parameter buffer: The bytes to write. They are valid only during this call.
+    /// - Returns: The number of bytes consumed, from `1` to `buffer.count`.
     func write(_ buffer: UnsafeRawBufferPointer) throws -> Int
 }
 
 /// A stream with a movable position.
+///
+/// Reading an archive requires random access, because ZAR keeps its table of
+/// contents at the end of the file. That is why the archive side of every
+/// streaming call must be both ``ZARReadable`` or ``ZARWritable`` *and*
+/// `ZARSeekable`.
 public protocol ZARSeekable: AnyObject {
     /// Moves the position and returns the new absolute offset.
+    ///
+    /// - Parameters:
+    ///   - offset: The distance to move, relative to `origin`.
+    ///   - origin: The point `offset` is measured from.
+    /// - Returns: The new offset from the start of the stream.
     func seek(offset: Int64, from origin: SeekOrigin) throws -> UInt64
 }
 
 /// A named input for ``ZARArchive/create(writingTo:inputs:encoding:encryption:)``.
+///
+/// Each input becomes one regular file in the archive. The reader is consumed
+/// until it reports end of stream.
 public struct ZARStreamInput {
     /// The UTF-8 archive path of the entry.
     public var path: String
+    /// The source of the file's content.
     public var reader: any ZARReadable
 
+    /// Creates an input.
+    ///
+    /// - Parameters:
+    ///   - path: The path of the file inside the archive, using `/` separators.
+    ///   - reader: The source of the file's content.
     public init(path: String, reader: any ZARReadable) {
         self.path = path
         self.reader = reader
@@ -42,11 +85,30 @@ public struct ZARStreamInput {
 extension ZARArchive {
     /// Writes a new single-commit archive into `archive` from named readers.
     ///
+    /// Use this when the archive should not touch the file system: build it in
+    /// memory with ``ZARMemoryStream``, or write it to a socket-backed stream of
+    /// your own.
+    ///
+    /// ```swift
+    /// let buffer = ZARMemoryStream()
+    /// try ZARArchive.create(
+    ///     writingTo: buffer,
+    ///     inputs: [ZARStreamInput(path: "hello.txt", reader: ZARMemoryStream(Array("hello".utf8)))])
+    /// ```
+    ///
     /// The archive stream must be empty, writable, and seekable. Inputs are
     /// read to the end. Streaming creation does not deduplicate content or
     /// record filesystem metadata, and automatic block sizing (`0`) is not
     /// supported. On failure the archive may contain partial data; callers own
     /// and must flush and close their streams.
+    ///
+    /// - Parameters:
+    ///   - archive: The empty stream that receives the archive.
+    ///   - inputs: The files to store, each with its archive path and reader.
+    ///   - encoding: Block size and compression level. The block size must be
+    ///     between 64 KiB and 32 MiB.
+    ///   - encryption: Encrypts the commit with a password when set.
+    /// - Throws: ``ZARError``, or ``ZARStreamError`` if one of the streams throws.
     public static func create(
         writingTo archive: some ZARWritable & ZARSeekable,
         inputs: [ZARStreamInput],
@@ -76,7 +138,19 @@ extension ZARArchive {
 
     /// Extracts one regular file from a seekable archive stream into `output`.
     ///
-    /// - Returns: The number of bytes written.
+    /// This is the streaming counterpart of ``extractFile(_:to:passwords:at:)``
+    /// for archives that are not on disk, such as one held in a
+    /// ``ZARMemoryStream``. The stream must be positioned at offset zero.
+    ///
+    /// - Parameters:
+    ///   - path: The archive path of the file, such as `"docs/readme.txt"`.
+    ///   - archive: The stream that holds the archive.
+    ///   - output: The sink that receives the file's content.
+    ///   - passwords: Passwords for encrypted commits.
+    ///   - commit: Read the file as it was at this commit. By default the
+    ///     latest version is extracted.
+    /// - Returns: The number of bytes written to `output`.
+    /// - Throws: ``ZARError``, or ``ZARStreamError`` if one of the streams throws.
     @discardableResult
     public static func extractFile(
         _ path: String,
@@ -105,6 +179,25 @@ extension ZARArchive {
     }
 
     /// Extracts one regular file from this archive into `output`.
+    ///
+    /// Unlike ``extract(to:options:)-(String,_)``, this streams the content in
+    /// blocks and never holds the whole file in memory, so it is the right
+    /// choice for large files.
+    ///
+    /// ```swift
+    /// let output = try ZARFileStream(creatingAt: "movie.mov")
+    /// let bytes = try archive.extractFile("media/movie.mov", to: output)
+    /// try output.close()
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - path: The archive path of the file.
+    ///   - output: The sink that receives the file's content. You own it and
+    ///     must close it.
+    ///   - passwords: Passwords for encrypted commits.
+    ///   - commit: Read the file as it was at this commit. By default the
+    ///     latest version is extracted.
+    /// - Returns: The number of bytes written to `output`.
     @discardableResult
     public func extractFile(
         _ path: String, to output: some ZARWritable, passwords: PasswordSet = .none, at commit: CommitID? = nil

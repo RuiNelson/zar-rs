@@ -2,17 +2,28 @@ import CZarLib
 
 /// Low-level access to the czarlib JSON operation dispatcher.
 ///
-/// Most code should use ``ZARArchive``. This entry point accepts any request
-/// documented in `czarlib/README.md`, which is useful for request fields that
-/// have no typed counterpart yet. Calls are synchronous and thread-safe.
+/// Most code should use ``ZARArchive``, which turns every operation into a
+/// typed method with Swift options and results. Reach for `ZARLibrary` only
+/// when you need a request field that has no typed counterpart yet: it accepts
+/// any request documented in the czarlib guide (`czarlib/README.md` in the
+/// repository), and gives you back the raw JSON response.
+///
+/// ```swift
+/// let json = try ZARLibrary.executeJSON("info_archive", request: #"{"archive":"backup.zar"}"#)
+/// ```
+///
+/// Calls are synchronous and safe to make from multiple threads. Like the
+/// typed API, they clear the serialized request from memory before returning.
 public enum ZARLibrary {
     /// Runs a czarlib operation with a JSON object request and returns the JSON response.
     ///
     /// - Parameters:
-    ///   - operation: An operation name such as `"list_archive"`.
-    ///   - requestJSON: A UTF-8 JSON object.
+    ///   - operation: An operation name such as `"list_archive"`. The names
+    ///     are listed in the czarlib guide.
+    ///   - requestJSON: A UTF-8 JSON object that holds the operation's
+    ///     required and optional fields. It must not contain a NUL character.
     /// - Returns: The JSON response text.
-    /// - Throws: ``ZARError``.
+    /// - Throws: ``ZARError`` if the request is malformed or the operation fails.
     public static func executeJSON(_ operation: String, request requestJSON: String) throws -> String {
         var request = Array(requestJSON.utf8)
         defer { secureZero(&request) }

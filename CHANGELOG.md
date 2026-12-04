@@ -16,6 +16,10 @@ until a version is released.
   watchOS, visionOS, and Mac Catalyst.
 - Added the manual `CoreZAR` workflow that builds and tests the Swift package
   on every supported platform and architecture.
+- Added a DocC catalog for `CoreZAR` (`swift/Sources/CoreZAR/CoreZAR.docc`)
+  with a landing page that groups the API by task. Every public Swift type and
+  method now has reference documentation with examples and failure behavior.
+  Build it in Xcode with **Product > Build Documentation**.
 
 ### Changed
 

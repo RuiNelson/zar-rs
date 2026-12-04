@@ -4,7 +4,8 @@
 the C ABI of [`czarlib`](../czarlib/README.md) in Swift types: archive
 operations are methods on `ZARArchive`, options and results are structs and
 enums, commit IDs are `CommitID` values, errors are thrown as `ZARError`, and
-streaming uses Swift reader/writer protocols.
+streaming uses Swift reader/writer protocols. See [Documentation](#documentation)
+for the DocC reference.
 
 The manifest is [`Package.swift`](../Package.swift) in the repository root; all
 Swift sources, tests, and build scripts are in this directory.
@@ -255,156 +256,61 @@ git submodule update --remote Vendored/zar-rs
 Vendored/zar-rs/swift/Scripts/BuildCZarLib.sh
 ```
 
-### Creating, reading and extracting
+## Documentation
+
+The API is documented with [DocC](https://www.swift.org/documentation/docc/).
+The catalog in [`Sources/CoreZAR/CoreZAR.docc`](./Sources/CoreZAR/CoreZAR.docc)
+has two parts:
+
+- **A landing page** that groups the API by task: history, options, results,
+  encryption, streaming, and errors.
+- **Reference documentation** for every public type and method, with the
+  details that matter in practice: commit name rules, what an operation does
+  when it fails, which options need which passwords, and what the streaming
+  API requires of your streams.
+
+To read it in Xcode, open the package (`xed .` in the repository root) and
+choose **Product > Build Documentation** (⌃⇧⌘D). The package needs its native
+library first, so build it as described above.
+
+To build it on the command line, which also reports broken links as warnings:
+
+```sh
+xcodebuild docbuild -scheme CoreZAR -destination 'generic/platform=macOS' \
+    -derivedDataPath .build/docbuild
+open .build/docbuild/Build/Products/Debug/CoreZAR.doccarchive
+```
+
+To publish the documentation as a static website, transform the archive:
+
+```sh
+xcrun docc process-archive transform-for-static-hosting \
+    .build/docbuild/Build/Products/Debug/CoreZAR.doccarchive \
+    --output-path docs-site --hosting-base-path zar-rs
+```
+
+### A first look
 
 ```swift
 import CoreZAR
 
 let archive = ZARArchive(path: "backup.zar")
-try archive.create(
-    from: ["Sources", "README.md"],
-    options: CreateOptions(commitName: "initial", savedMetadata: [.attributes, .modificationTime]))
-try archive.add(["Package.swift"], options: AddOptions(commitDescription: "Add manifest"))
+try archive.create(from: ["Documents"], options: CreateOptions(commitName: "baseline"))
+try archive.add(["Documents"], options: AddOptions(commitName: "docs_update"))
 
-for entry in try archive.list() {
-    switch entry.kind {
-    case .file(let size, _, _): print(entry.path, size)
-    case .directory: print(entry.path + "/")
-    case .symlink(let target): print(entry.path, "->", target)
-    default: break
-    }
-}
-
-for commit in try archive.info(verbose: true) {
+for commit in try archive.info() {
     print(commit.id, commit.name ?? "-", commit.size)
 }
 
-let report = try archive.check()
-try archive.extract(to: "restored", options: ExtractOptions(existing: .overwrite))
-let readme: [UInt8] = try archive.contents(of: "README.md")
+let diff = try archive.diff(from: 1, to: 2)          // what the second commit changed
+let old = try archive.data(of: "Documents/hello.txt", at: 1)
+try archive.extract(to: "restored", options: ExtractOptions(selection: .upTo(1)))
 ```
-
-`ZARArchive` also accepts `URL`s (`ZARArchive(url:)`, `create(from: [URL])`,
-`extract(to: URL)`) and returns `Data` from `data(of:)`.
 
 Source paths may also be `.zip`, `.7z`, `.rar`, `.iso`, `.tar`, `.tar.gz`,
-`.tgz`, or `.gz` files; their contents are imported with their internal paths.
-The [C guide](../czarlib/README.md) documents the limits of these imports.
-
-### Commits
-
-```swift
-let diff = try archive.diff(from: 1, to: 2)          // CommitID literals
-print(diff.added.keys, diff.removed.keys, diff.changed.keys)
-
-let old = try archive.list(.upTo(1))                 // state at commit 00000001
-let releases = try archive.list(.names(["release.*"]))
-try archive.updateCommitDetails(2, name: "release.2", description: .remove)
-try archive.join(from: 1, to: 2)
-try archive.undo(commits: 1)
-let references = try archive.crossCommitReferences()
-```
-
-`CommitID("0000000a")` parses the hexadecimal form and returns `nil` for
-invalid text; `description` formats it as eight digits.
-
-### Encryption
-
-```swift
-let secret = ZARArchive(path: "secret.zar")
-try secret.create(
-    from: ["secrets"],
-    options: CreateOptions(encryption: Encryption(password: password, algorithm: .chaCha20Poly1305)))
-
-// A string literal is a default password; per-commit passwords take precedence.
-let passwords = PasswordSet(default: newPassword, commits: [1: oldPassword])
-try secret.extract(to: "restored", options: ExtractOptions(passwords: passwords))
-
-try secret.encryptCommits(from: 2, to: 3, newPassword: newPassword, scope: .data, passwords: passwords)
-try secret.decryptCommits(from: 1, to: 3, passwords: passwords, output: "plain.zar")
-```
-
-`EncryptionScope.data` leaves the file list readable without a password.
-Listing skips commits whose headers cannot be unlocked; wrong passwords fail
-authentication. With `AddOptions.encryption`, the new commit's password is also
-the default password for existing commits, so supply other passwords in
-`PasswordSet.commitPasswords`.
-
-Passwords are passed to zarlib as UTF-8 JSON. CoreZAR clears its serialized
-request buffers after every call, but Swift `String` values cannot be wiped:
-read passwords from a secure prompt and never log them.
-
-### Searching and in-memory extraction
-
-```swift
-for file in try archive.grep("(?i)TODO|FIXME", files: "*.swift", before: 1, after: 1) {
-    for line in file.lines where line.isMatch {
-        print("\(file.path):\(line.lineNumber): \(line.text)")
-    }
-}
-
-let small = try archive.extractToMemory(
-    options: MemoryExtractOptions(filters: PathFilters(includeFiles: ["*.json"]), sizeLimit: 4096))
-```
-
-`grep` uses `fancy_regex` byte regexes (lookaround and backreferences are
-supported) and returns the raw line bytes; `text` decodes them as UTF-8.
-`extractToMemory` transfers content as JSON and is meant for small files; use
-`extractFile` to stream large ones.
-
-### Custom metadata
-
-```swift
-try archive.updateCustomMetadata(set: ["project": "example", "revision": 3, "ratio": 0.5])
-let metadata: [String: MetadataValue] = try archive.customMetadata()
-try archive.updateCustomMetadata(remove: ["ratio"])
-```
-
-Values are strings, signed 64-bit integers, or finite doubles. Updates append a
-commit without file changes and require an unencrypted archive.
-
-### Streaming
-
-`ZARReadable`, `ZARWritable` and `ZARSeekable` are class protocols with
-synchronous `read(into:)`, `write(_:)` and `seek(offset:from:)` methods.
-`ZARMemoryStream` (an in-memory buffer) and `ZARFileStream` (a `FileHandle`)
-implement all three.
-
-```swift
-let buffer = ZARMemoryStream()
-try ZARArchive.create(
-    writingTo: buffer,
-    inputs: [ZARStreamInput(path: "hello.txt", reader: ZARMemoryStream(Array("hello".utf8)))],
-    encoding: EncodingOptions(blockSize: 1 << 20),
-    encryption: Encryption(password: password))
-
-buffer.position = 0
-let output = try ZARFileStream(creatingAt: "hello.txt")
-let written = try ZARArchive.extractFile("hello.txt", from: buffer, to: output, passwords: PasswordSet(default: password))
-try output.close()
-```
-
-The archive stream must start empty (creation) or at offset zero (extraction)
-and be seekable. Streaming creation does not deduplicate content or record
-filesystem metadata, and automatic block sizing (`blockSize: 0`) is not
-supported. If a stream throws, the operation throws a `ZARStreamError` holding
-the stream's error and zarlib's message. A failed operation can leave partial
-output; callers own and close their streams.
-
-### Errors and the JSON dispatcher
-
-Operations throw `ZARError` with a `code` (`operationFailed`,
-`invalidArgument`, `internalPanic`, `invalidRequest`, `invalidResponse`) and the
-message produced by zarlib. `ZARLibrary.executeJSON(_:request:)` exposes the raw
-JSON dispatcher for any request documented in the [C guide](../czarlib/README.md):
-
-```swift
-let json = try ZARLibrary.executeJSON("info_archive", request: #"{"archive":"backup.zar"}"#)
-```
-
-All calls are synchronous and may be made concurrently from multiple threads;
-run them off the main thread (for example in a `Task.detached`) in UI apps. Do
-not modify an archive while another operation reads it.
+`.tgz`, or `.gz` files; the [C guide](../czarlib/README.md) documents the limits
+of these imports. For the raw JSON dispatcher behind the typed API, see
+`ZARLibrary.executeJSON(_:request:)`.
 
 ## Tests
 
