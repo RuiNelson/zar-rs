@@ -83,6 +83,39 @@ if ($note -and ($note -match "native-static-libs: (.*)$")) {
     Write-Warning "rustc did not report native-static-libs; using the defaults in Package.swift"
 }
 
+# Some crates link an import library that ships inside the crate: windows-targets
+# (pulled in by ring on aarch64) needs windows.0.52.0.lib from the windows_*_msvc
+# crates. Cargo adds that directory to its own link search path only, so copy the
+# libraries rustc lists into $Output, which Package.swift passes to the linker.
+$recordedFile = Join-Path $Output "native-static-libs.txt"
+if (Test-Path $recordedFile) {
+    $recorded = (Get-Content $recordedFile -Raw) -split "\s+" | Where-Object { $_ -like "windows*.lib" }
+    if ($recorded) {
+        Push-Location $Root
+        $packages = @()
+        try {
+            $metadataText = & cargo @toolchainArgs metadata --locked --format-version 1 --filter-platform $Target 2>$null | Out-String
+            $packages = ($metadataText | ConvertFrom-Json).packages | Where-Object { $_.name -like "windows_*" }
+        } catch {
+            Write-Warning "cargo metadata failed: $($_.Exception.Message)"
+        } finally {
+            Pop-Location
+        }
+        foreach ($package in $packages) {
+            $libDirectory = Join-Path (Split-Path $package.manifest_path) "lib"
+            if (-not (Test-Path $libDirectory)) { continue }
+            Get-ChildItem $libDirectory -Filter "*.lib" |
+                Where-Object { $recorded -contains $_.Name } |
+                ForEach-Object { Copy-Item $_.FullName (Join-Path $Output $_.Name) -Force }
+        }
+        foreach ($name in $recorded) {
+            if (-not (Test-Path (Join-Path $Output $name))) {
+                Write-Warning "$name was not found in the windows_* crates; linking may fail"
+            }
+        }
+    }
+}
+
 Write-Host "==> czarlib for $Target is in $Output"
 if ((Resolve-Path $Output).Path -ne (Join-Path $Root "target\swift\windows")) {
     Write-Host "    Set COREZAR_LIB_DIR=$Output when building the Swift package."
